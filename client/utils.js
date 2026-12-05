@@ -3,6 +3,12 @@
  * @typedef {{ x: number, y: number, w: number, h: number }} Rect
  */
 
+/** @type {(items: number[]) => number} */
+const avg = (items) => { return items.reduce((a, b) => a+b) / items.length; }
+
+/** @type {(a: Point, b: Point) => number} */
+function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
 class Utils {
 	/**
 	 * @param {string} id
@@ -166,11 +172,12 @@ class Progress {
 		 */
 		this._setResult = (r) => setTimeout(() => this._setResult(r), 10);
 		/** @type {Promise<T>} */
-		this.promise = new Promise((resolve) => {
+		this.promise = new Promise((resolve, reject) => {
 			this._setResult = (r) => {
 				this.result = { done: true, value: r };
 				resolve(r);
 			}
+			this.onCrash.push((reason, additionalInfo) => reject(reason));
 		});
 	}
 	/**
@@ -231,7 +238,7 @@ class Progress {
 	}
 	debug() {
 		this.onProgressUpdated.push((pv) => console.log("p:", pv));
-		this.onCrash.push((reason, additionalInfo) => console.error("ERROR IN PROGRESS:", reason, additionalInfo));
+		this.onCrash.push((reason, additionalInfo) => console.error("ERROR IN PROGRESS TASK:", reason, additionalInfo));
 		this.then((r) => console.log("result:", r));
 	}
 }

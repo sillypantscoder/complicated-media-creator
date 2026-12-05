@@ -14,6 +14,13 @@ class MediaType {
 	async save(value) {
 		throw new Error(`Cannot save values with base media type`);
 	}
+	/**
+	 * @param {T} value
+	 * @returns {Promise<Blob>}
+	 */
+	async previewImageBlob(value) {
+		return this.save(value);
+	}
 	getAppearance() {
 		return {
 			color: "#800",
@@ -72,7 +79,7 @@ class MediaValue {
 		return new MediaValueHash(this.type, hash);
 	}
 	async previewImageURL() {
-		let blob = await this.type.save(this.value);
+		let blob = await this.type.previewImageBlob(this.value);
 		let url = URL.createObjectURL(blob);
 		return url;
 	}
@@ -114,7 +121,7 @@ class MediaOperatorInstance {
 		this.pos = pos;
 		this.operator = operator;
 		this.config = operator.defaultConfig();
-		/** @type {(MediaValue<?> | null)[]} */
+		/** @type {(MediaValueHash<?> | null)[]} */
 		this.currentOutputs = [];
 		/** @type {Map<{ inputs: MediaValueHash<?>[], config: T }, V>} */
 		this.mainResultCache = new Map();
@@ -124,20 +131,22 @@ class MediaOperatorInstance {
 	}
 	static createElement() {
 		let parent = document.createElement("div");
-		parent.setAttribute("style", `contain: content; display: flex; flex-direction: column; align-items: stretch;`);
+		parent.classList.add("operator");
 		let inputContainer = parent.appendChild(document.createElement("div"));
-		inputContainer.setAttribute("style", `display: flex; flex-direction: row; justify-content: center;`);
+		inputContainer.classList.add("inputContainer");
 		let mainContainer = parent.appendChild(document.createElement("div"));
-		inputContainer.setAttribute("style", `border: 0.75em double white; padding: 1em;`);
+		mainContainer.classList.add("mainContainer");
 		let outputContainer = parent.appendChild(document.createElement("div"));
-		inputContainer.setAttribute("style", `display: flex; flex-direction: row; justify-content: center;`);
+		outputContainer.classList.add("outputContainer");
 		return { parent, inputContainer, mainContainer, outputContainer };
 	}
 	updateElementPos() {
+		if (this.app.viewport.zoom == 1) this.element.parent.style.transform = ``;
+		else this.element.parent.style.transform = `scale(${this.app.viewport.zoom})`;
 		let box = this.element.parent.getBoundingClientRect();
 		let centerPos = this.app.viewport.stagePosToScreenPos(this.pos);
-		this.element.parent.style.left = `${centerPos.x - (box.width / 2)}px`;
-		this.element.parent.style.top = `${centerPos.y - (box.height / 2)}px`;
+		this.element.parent.style.left = `${centerPos.x - (box.width / 20000000)}px`;
+		this.element.parent.style.top = `${centerPos.y - (box.height / 20000000)}px`;
 	}
 	updateElementPreviewAndInputsAndOutputs() {
 		// preview
@@ -154,13 +163,13 @@ class MediaOperatorInstance {
 		}
 		// outputs
 		[...this.element.outputContainer.children].forEach((v) => v.remove());
-		/** @type {(MediaValue<any> | null)[]} */
+		/** @type {(MediaValueHash<any> | null)[]} */
 		let newOutputs = [];
 		for (let output of this.operator.getOutputs(this.config)) {
 			// make element for this output
 			let a = output.type.getAppearance();
 			let e = this.element.outputContainer.appendChild(document.createElement("div"));
-			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.5em; display: flex; flex-direction: row; justify-content: space-evenly;"><button class="theme-btn">R</button><img style="height: 1em;"><button class="theme-btn">E</button></div>`;
+			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.5em; display: flex; flex-direction: row; justify-content: space-evenly;"><button class="theme-btn">R</button><button class="theme-btn">X</button><img style="height: 1em;"><button class="theme-btn">E</button></div>`;
 			e.children[0].textContent = a.text;
 			// recalc button
 			let idx = newOutputs.length;
@@ -169,15 +178,25 @@ class MediaOperatorInstance {
 			let outputValue = this.currentOutputs[idx];
 			if (outputValue != null) {
 				newOutputs.push(outputValue);
-				// display
-				outputValue.previewImageURL().then((url) => {
-					e.children[1].children[1].setAttribute("src", url);
+				// x button
+				e.children[1].children[1].addEventListener("click", () => {
+					this.currentOutputs[idx] = null;
+					this.updateElementPreviewAndInputsAndOutputs();
+					this.updateElementPos();
 				});
-				e.children[1].children[2].addEventListener("click", () => {
-					console.log("todo: display in large window");
+				// display
+				outputValue.getParsedValue().then((v) => {
+					v.previewImageURL().then((url) => {
+						e.children[1].children[2].setAttribute("src", url);
+					});
+					// open popup button
+					e.children[1].children[3].addEventListener("click", () => {
+						console.log("todo: display MediaValue in popup", v);
+					});
 				});
 			} else {
 				newOutputs.push(null);
+				e.children[1].children[1].remove();
 				e.children[1].children[1].remove();
 				e.children[1].children[1].remove();
 			}

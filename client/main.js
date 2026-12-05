@@ -31,9 +31,28 @@ class Viewport {
 class MediaCreatorApp {
 	constructor() {
 		this.viewport = new Viewport();
+		/** @type {TrackedTouch[]} */
+		this.touches = [];
+		// Project:
+		/** @type {MediaOperatorInstance<?, ?>[]} */
 		this.operators = [];
 		this.connections = [];
 		this.currentTask = null;
+	}
+	/** @param {MediaOperatorInstance<?, ?>} operator */
+	addOperator(operator) {
+		this.operators.push(operator);
+		operator.updateElementPreviewAndInputsAndOutputs();
+		document.body.querySelector("#mainContainer")?.appendChild(operator.element.parent);
+		operator.updateElementPos();
+	}
+	/** @param {MediaOperatorInstance<?, ?>} operator */
+	removeOperator(operator) {
+		if (this.operators.includes(operator)) this.operators.splice(this.operators.indexOf(operator), 1);
+		operator.element.parent.remove();
+	}
+	updateViewport() {
+		this.operators.forEach((v) => v.updateElementPos());
 	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?>} operator
@@ -41,6 +60,181 @@ class MediaCreatorApp {
 	 */
 	requestTask(operator, outputNo) {
 		console.log(operator, outputNo);
+		// For testing purposes only:
+		(async () => {
+			// @ts-ignore
+			let p = operator.getOutputValue([window.temp1], outputNo);
+			p.debug();
+			let resultValueHash = await p.promise;
+			operator.currentOutputs[outputNo] = resultValueHash;
+			operator.updateElementPreviewAndInputsAndOutputs();
+			operator.updateElementPos();
+		})();
+	}
+	// TOUCHES
+	/** @param {TrackedTouch} touch */
+	getTouchMode(touch) {
+		return new PanTouchMode(touch);
+	}
+	addMouseEventListeners() {
+		// Get main element
+		var mainContainer = document.querySelector("#mainContainer")
+		if (mainContainer == null) throw new Error("Main container is missing!")
+		if (! (mainContainer instanceof HTMLElement)) throw new Error("Main container is not HTML!")
+		// Function to get relative position
+		let rel = ((mainContainer) => (/** @type {number} */ x, /** @type {number} */ y) => ({
+			x: x - mainContainer.getBoundingClientRect().left,
+			y: y - mainContainer.getBoundingClientRect().top
+		}))(mainContainer)
+		// Helper function to add and remove touches so the new list matches the provided list
+		/** @param {TouchList} touchList */
+		const handleTouchList = (touchList) => {
+			// Check for new or updated touches
+			for (var i = 0; i < touchList.length; i++) {
+				// See if we already have this touch
+				var touchID = touchList[i].identifier
+				var idx = this.touches.findIndex((v) => v.id == touchID)
+				if (idx == -1) {
+					// New touch!
+					var touch = new TrackedTouch(this, rel(touchList[i].clientX, touchList[i].clientY), touchID)
+					this.touches.push(touch);
+				} else {
+					// Update existing touch!
+					this.touches[idx].updatePos(rel(touchList[i].clientX, touchList[i].clientY))
+				}
+			}
+			// Check for old touches
+			for (let t of [...this.touches]) {
+				if (! [...touchList].some((v) => v.identifier == t.id)) {
+					// Touch is no longer in provided list
+					t.remove()
+				}
+			}
+		};
+		// Mouse Listeners
+		mainContainer.addEventListener("mousedown", (e) => {
+			this.touches.filter((v) => v.id == 0).forEach((v) => v.cancel());
+			this.touches.push(new TrackedTouch(this, rel(e.clientX, e.clientY), 0));
+		});
+		mainContainer.addEventListener("mousemove", (e) => {
+			if (e.buttons > 0) {
+				let pos = rel(e.clientX, e.clientY);
+				this.touches.filter((v) => v.id == 0).forEach((v) => v.updatePos(pos));
+			}
+		});
+		mainContainer.addEventListener("mouseup", (e) => {
+			this.touches.filter((v) => v.id == 0).forEach((v) => v.remove());
+			e.preventDefault();
+		});
+		mainContainer.addEventListener("contextmenu", (e) => {
+			this.touches.filter((v) => v.id == 0).forEach((v) => v.cancel());
+		});
+		mainContainer.addEventListener("wheel", (e) => {
+			this.viewport.zoomView(rel(e.clientX, e.clientY), Math.pow(2, e.deltaY / -500));
+			this.updateViewport();
+		});
+		// Touch Listeners
+		let anyTouchEventHandler = (/** @type {TouchEvent} */ e) => { e.preventDefault(); handleTouchList(e.touches); return false; }
+		mainContainer.addEventListener("touchstart", anyTouchEventHandler, true);
+		mainContainer.addEventListener("touchmove", anyTouchEventHandler, true);
+		mainContainer.addEventListener("touchcancel", anyTouchEventHandler, true);
+		mainContainer.addEventListener("touchend", anyTouchEventHandler, true);
+	}
+}
+class TrackedTouch {
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @param {Point} initialPos
+	 * @param {number} id
+	 */
+	constructor(app, initialPos, id) {
+		this.app = app
+		this.x = initialPos.x
+		this.y = initialPos.y
+		this.id = id
+		this.mode = app.getTouchMode(this)
+	}
+	/**
+	 * @param {Point} newPos
+	 */
+	updatePos(newPos) {
+		if (newPos.x == this.x || newPos.y == this.y) return;
+		this.mode.onMove(this.x, this.y, newPos.x, newPos.y)
+		this.x = newPos.x
+		this.y = newPos.y
+	}
+	remove() {
+		this.mode.onEnd(this.x, this.y)
+		this.app.touches.splice(this.app.touches.indexOf(this), 1)
+	}
+	cancel() {
+		this.mode.onCancel(this.x, this.y)
+		this.app.touches.splice(this.app.touches.indexOf(this), 1)
+	}
+	toString() {
+		return `TrackedTouch { x: ${this.x}; y: ${this.y}; mode: ${this.mode.toString()} }`
+	}
+}
+class TouchMode {
+	/** @param {TrackedTouch} touch */
+	constructor(touch) {
+		this.touch = touch
+	}
+	/**
+	 * @param {Viewport} viewport
+	 * @param {CanvasRenderingContext2D} canvas
+	 */
+	render(viewport, canvas) {}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 * @param {number} newX
+	 * @param {number} newY
+	 */
+	onMove(previousX, previousY, newX, newY) {}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 */
+	onEnd(previousX, previousY) {}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 */
+	onCancel(previousX, previousY) {}
+	toString() {
+		return `TouchMode { broken }`
+	}
+}
+class PanTouchMode extends TouchMode {
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 * @param {number} newX
+	 * @param {number} newY
+	 */
+	onMove(previousX, previousY, newX, newY) {
+		var previousPos = {
+			x: avg(this.touch.app.touches.map((v) => v.x)),
+			y: avg(this.touch.app.touches.map((v) => v.y))
+		}
+		var previousZoom = avg(this.touch.app.touches.map((v) => dist(v, previousPos)))
+		var target = this.touch
+		var newPos = {
+			x: avg(this.touch.app.touches.map((v) => (v == target ? newX : v.x))),
+			y: avg(this.touch.app.touches.map((v) => (v == target ? newY : v.y)))
+		}
+		var newZoom = avg(this.touch.app.touches.map((v) => dist(v == target ? {x:newX,y:newY} : v, newPos)))
+		var zoom = newZoom / previousZoom
+		if (previousZoom == 0 || newZoom == 0) zoom = 1
+		var viewport = this.touch.app.viewport;
+		viewport.x += newPos.x - previousPos.x;
+		viewport.y += newPos.y - previousPos.y;
+		viewport.zoomView(newPos, zoom);
+		this.touch.app.updateViewport();
+	}
+	toString() {
+		return `PanTouchMode {}`
 	}
 }
 
@@ -75,7 +269,8 @@ class ImageMediaType extends MediaType {
 	}
 	/** @param {OffscreenCanvas} value */
 	async save(value) {
-		return value.convertToBlob({ type: "image/png" });
+		let d = Date.now()
+		return value.convertToBlob({ type: "image/png" }).then((v) => (console.warn("end", Date.now()-d), v));
 	}
 	getAppearance() {
 		return {
@@ -93,23 +288,6 @@ class ImageMediaType extends MediaType {
 			return true;
 		} else return false;
 	}
-	// /**
-	//  * @param {OffscreenCanvas} a
-	//  * @param {OffscreenCanvas} b
-	//  */
-	// valuesEqual(a, b) {
-	// 	if (a.width != b.width || a.height != b.height) return false;
-	// 	let ctxA = a.getContext('2d');
-	// 	let ctxB = b.getContext('2d');
-	// 	if (ctxA == null || ctxB == null) return false;
-	// 	let arrayA = ctxA.getImageData(0, 0, a.width, a.height).data;
-	// 	let arrayB = ctxB.getImageData(0, 0, b.width, b.height).data;
-	// 	if (arrayA.length != arrayB.length) return false;
-	// 	for (let i = 0; i < arrayA.length; i++) {
-	// 		if (arrayA[i] != arrayB[i]) return false;
-	// 	}
-	// 	return true;
-	// }
 	/** @param {Blob} blob */
 	static async fromBlob(blob) {
 		let url = URL.createObjectURL(blob);
@@ -162,23 +340,28 @@ let mo_resize = {
 // main script (TEST!)
 
 let app = new MediaCreatorApp();
+app.addMouseEventListeners();
+
 let op = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_resize);
+op.config.inType.width = 854;
+op.config.inType.height = 480;
+op.config.width = 1920;
+op.config.height = 1080;
+app.addOperator(op);
+
 (() => {
 	let e = document.createElement("input");
 	e.setAttribute("type", "file");
-	document.body.appendChild(e);
+	document.querySelector("footer")?.appendChild(e);
 	e.addEventListener("input", () => {
 		let file = e.files?.[0];
 		if (file == undefined) return console.error("missing file");
 		// attempt to parse as image
 		(async (blob) => {
 			let type = (await ImageMediaType.fromBlob(blob)).type;
-			console.log("type", type);
 			let value = await MediaValueHash.createFromBlob(type, blob);
-			console.log("value", value);
+			// @ts-ignore
+			window.temp1 = value;
 		})(file);
 	});
 })();
-
-op.updateElementPreviewAndInputsAndOutputs();
-document.body.appendChild(op.element.parent);
