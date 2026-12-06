@@ -16,11 +16,9 @@ class MediaType {
 	}
 	/**
 	 * @param {T} value
-	 * @returns {Promise<Blob>}
+	 * @param {HTMLCanvasElement} canvas
 	 */
-	async previewImageBlob(value) {
-		return this.save(value);
-	}
+	async drawPreviewImage(value, canvas) {}
 	getAppearance() {
 		return {
 			color: "#800",
@@ -78,11 +76,6 @@ class MediaValue {
 		let hash = await BlobStore.save(blob);
 		return new MediaValueHash(this.type, hash);
 	}
-	async previewImageURL() {
-		let blob = await this.type.previewImageBlob(this.value);
-		let url = URL.createObjectURL(blob);
-		return url;
-	}
 	/**
 	 * @template U
 	 * @param {MediaType<U>} targetType
@@ -109,12 +102,12 @@ class MediaValue {
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ defaultConfig: () => T, slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement }} MediaOperatorDefinition
+ * @typedef {{ defaultConfig: () => T, slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType<?>) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement }} MediaOperatorDefinition
  */
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ config: T, slowSetupStatus: true, setupResult: T & V, inputTypes: MediaType<?>[], outputs: (MediaOperatorDefinedOutput<?> & { currentValue: MediaValueHash<?> | null })[] }} CompleteMOIState
+ * @typedef {{ config: T, slowSetupStatus: true, rawSetupResult: V, fullConfig: T & V, inputTypes: MediaType<?>[], outputs: (MediaOperatorDefinedOutput<?> & { currentValue: MediaValueHash<?> | null, needsUpdate: boolean })[] }} CompleteMOIState
  */
 /**
  * @template {Object} T Saved config type
@@ -158,7 +151,7 @@ class MediaOperatorInstance {
 		this.element.parent.style.left = `${centerPos.x - (box.width / 20000000)}px`;
 		this.element.parent.style.top = `${centerPos.y - (box.height / 20000000)}px`;
 	}
-	updateElementPreviewAndInputsAndOutputs() {
+	updateElementPreviewAndInputs() {
 		if (this.currentState.slowSetupStatus != true) {
 			this.element.parent.style.filter = "brightness(0.5)";
 			return;
@@ -167,49 +160,68 @@ class MediaOperatorInstance {
 		}
 		// preview
 		[...this.element.mainContainer.children].forEach((v) => v.remove());
-		this.element.mainContainer.appendChild(this.operator.makePreviewElement(this.currentState.setupResult));
+		this.element.mainContainer.appendChild(this.operator.makePreviewElement(this.currentState.fullConfig));
 		// inputs
 		[...this.element.inputContainer.children].forEach((v) => v.remove());
-		for (let input of this.operator.getInputs(this.currentState.setupResult)) {
+		for (let input of this.operator.getInputs(this.currentState.fullConfig)) {
 			// make element for this input
 			let a = input.getAppearance();
 			let e = this.element.inputContainer.appendChild(document.createElement("div"));
 			e.setAttribute("style", `border-top-left-radius: 0.5em; border-top-right-radius: 0.5em; background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;`);
 			e.textContent = a.text;
 		}
+	}
+	updateElementOutputs() {
+		if (this.currentState.slowSetupStatus != true) {
+			this.element.parent.style.filter = "brightness(0.5)";
+			return;
+		} else {
+			this.element.parent.style.filter = "";
+		}
 		// outputs
+		let canGenerateOutputs = ! this.app.getActualValuesForOperatorInputs(this).includes(null);
 		[...this.element.outputContainer.children].forEach((v) => v.remove());
-		for (let [idx, output] of this.operator.getOutputs(this.currentState.setupResult).entries()) {
+		for (let [idx, output] of this.currentState.outputs.entries()) {
 			// make element for this output
 			let a = output.type.getAppearance();
 			let e = this.element.outputContainer.appendChild(document.createElement("div"));
-			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.5em; display: flex; flex-direction: row; justify-content: space-evenly;"><button class="theme-btn">R</button><button class="theme-btn">X</button><img style="height: 1em;"><button class="theme-btn">E</button></div>`;
+			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.5em; display: flex; flex-direction: row; justify-content: space-evenly;"><button class="theme-btn">R</button><button class="theme-btn">X</button><canvas width="1" height="1" style="height: 1em; width: auto;"></canvas><button class="theme-btn">E</button></div>`;
 			e.children[0].textContent = a.text;
 			// recalc button
-			e.children[1].children[0].addEventListener("click", () => this.app.requestTaskUpdateOutputValue(this, idx));
+			if (canGenerateOutputs) e.children[1].children[0].addEventListener("click", () => this.app.requestTaskUpdateOutputValue(this, idx));
+			else e.children[1].children[0].setAttribute("disabled", "true");
 			// output
-			let outputValue = this.currentState.outputs[idx].currentValue;
+			let outputValue = output.currentValue;
 			if (outputValue != null) {
 				// x button
 				e.children[1].children[1].addEventListener("click", () => {
 					if (this.currentState.slowSetupStatus == true) {
 						// Remove output value
-						this.currentState.outputs[idx].currentValue = null;
+						output.currentValue = null;
+						output.needsUpdate = true;
 						// Update
-						this.updateElementPreviewAndInputsAndOutputs();
-						this.updateElementPos();
+						this.app.onOutputValueUpdated(this, idx);
 					}
 				});
 				// display
+				let previewImg = e.children[1].children[2];
 				outputValue.getParsedValue().then((v) => {
-					v.previewImageURL().then((url) => {
-						e.children[1].children[2].setAttribute("src", url);
-					});
+					if (previewImg instanceof HTMLCanvasElement) {
+						v.type.drawPreviewImage(v.value, previewImg);
+					}
 					// open popup button
-					e.children[1].children[3].addEventListener("click", () => {
+					previewImg.nextElementSibling?.addEventListener("click", () => {
 						console.log("todo: display MediaValue in popup", v);
 					});
 				});
+				// needs update icon
+				if (output.needsUpdate) {
+					let icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+					icon.setAttribute("style", `width: 1.5em; height: 1.5em;`);
+					icon.setAttribute("viewBox", "0 0 40 40");
+					icon.innerHTML = `<path d="M 20 4 L 4 36 L 36 36 Z M 8 34 L 20 10 L 32 34 Z M 19 17 L 21 17 L 21 28 L 19 28 Z M 20 30 A 1 1 0 0 0 20 32 A 1 1 0 0 0 20 30 Z" fill="#F80" />`;
+					e.children[1].children[0].insertAdjacentElement("afterend", icon);
+				}
 			} else {
 				e.children[1].children[1].remove();
 				e.children[1].children[1].remove();
@@ -221,19 +233,22 @@ class MediaOperatorInstance {
 	requestCompleteState() {
 		if (this.currentState.slowSetupStatus == true) return Promise.resolve(this.currentState);
 		if (this.currentState.slowSetupStatus == false) {
+			this.updateElementPreviewAndInputs();
 			// Initiate slow setup
 			return this.currentState.slowSetupStatus = (async () => {
-				let generatedConfig = await this.operator.slowSetup(this.currentState.config);
-				let setupResult = Object.assign({}, this.currentState.config, generatedConfig);
+				let rawSetupResult = await this.operator.slowSetup(this.currentState.config);
+				let fullConfig = Object.assign({}, this.currentState.config, rawSetupResult);
 				this.currentState = {
 					config: this.currentState.config,
 					slowSetupStatus: true,
-					setupResult,
-					inputTypes: this.operator.getInputs(setupResult),
-					outputs: this.operator.getOutputs(setupResult).map((v) => Object.assign(v, { currentValue: null }))
+					rawSetupResult,
+					fullConfig,
+					inputTypes: this.operator.getInputs(fullConfig),
+					outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
 				};
-				this.updateElementPreviewAndInputsAndOutputs();
-				this.updateElementPos();
+				this.updateElementPreviewAndInputs();
+				this.updateElementOutputs();
+				this.app.updateViewport();
 				return this.currentState;
 			})();
 		} else return this.currentState.slowSetupStatus;
@@ -267,4 +282,24 @@ class MediaOperatorInstance {
 			p.setResult(v);
 		}));
 	})(); return p; }
+	/**
+	 * @param {number | null} input
+	 * @param {MediaType<any>} newType
+	 */
+	tryAdapt(input, newType) {
+		if (this.currentState.slowSetupStatus != true) return;
+		let newState = this.operator.tryAdapt(this.currentState.config, this.currentState.rawSetupResult, input, newType);
+		let fullConfig = Object.assign({}, newState.config, newState.setupResult);
+		this.currentState = {
+			config: newState.config,
+			slowSetupStatus: true,
+			rawSetupResult: newState.setupResult,
+			fullConfig,
+			inputTypes: this.operator.getInputs(fullConfig),
+			outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
+		};
+		this.updateElementPreviewAndInputs();
+		this.updateElementOutputs();
+		this.app.updateViewport();
+	}
 }

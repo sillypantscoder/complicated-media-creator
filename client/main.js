@@ -46,6 +46,23 @@ class Connection {
 		this.element.setAttribute("stroke-linecap", "round");
 	}
 	/**
+	 * @param {DOMRect} containerRect
+	 * @param {number} zoom
+	 * @param {Point} sourcePos
+	 * @param {Point} destPos
+	 */
+	static getPath(containerRect, zoom, sourcePos, destPos) {
+		// Find path points
+		let ctrlPointDist = 100 * zoom;
+		let p1 = [sourcePos.x-containerRect.left, sourcePos.y-containerRect.top];
+		let p2 = [sourcePos.x-containerRect.left, sourcePos.y-containerRect.top + ctrlPointDist];
+		let p3 = [destPos.x-containerRect.left, destPos.y-containerRect.top - ctrlPointDist];
+		let p4 = [destPos.x-containerRect.left, destPos.y-containerRect.top];
+		// Generate path
+		let path = `M ${p1[0]} ${p1[1]} C ${p2[0]} ${p2[1]} ${p3[0]} ${p3[1]} ${p4[0]} ${p4[1]}`;
+		return path;
+	}
+	/**
 	 * @param {Viewport} viewport
 	 * @param {DOMRect} containerRect
 	 */
@@ -54,20 +71,13 @@ class Connection {
 		let sourcePos = { x: sourcePosRect.left+(sourcePosRect.width/2), y: sourcePosRect.bottom };
 		let destPosRect = (this.destOp.element.inputContainer.children[this.destInputIdx] ?? this.destOp.element.inputContainer).getBoundingClientRect();
 		let destPos = { x: destPosRect.left+(destPosRect.width/2), y: destPosRect.top };
-		// Find path points
-		let ctrlPointDist = 100 * viewport.zoom;
-		let p1 = [sourcePos.x-containerRect.left, sourcePos.y-containerRect.top];
-		let p2 = [sourcePos.x-containerRect.left, sourcePos.y-containerRect.top + ctrlPointDist];
-		let p3 = [destPos.x-containerRect.left, destPos.y-containerRect.top - ctrlPointDist];
-		let p4 = [destPos.x-containerRect.left, destPos.y-containerRect.top];
-		// Generate path
-		let path = `M ${p1[0]} ${p1[1]} C ${p2[0]} ${p2[1]} ${p3[0]} ${p3[1]} ${p4[0]} ${p4[1]}`;
-		this.element.setAttribute("d", path);
+		this.element.setAttribute("d", Connection.getPath(containerRect, viewport.zoom, sourcePos, destPos));
 		this.element.setAttribute("stroke-width", String(3 * viewport.zoom));
 	}
 	getValue() {
 		if (this.sourceOp.currentState.slowSetupStatus != true) return null;
 		let output = this.sourceOp.currentState.outputs[this.sourceOutputIdx];
+		if (output.needsUpdate) return null;
 		return output.currentValue;
 	}
 }
@@ -91,6 +101,8 @@ class MediaCreatorApp {
 	addOperator(operator) {
 		this.operators.push(operator);
 		document.body.querySelector("#mainContainer")?.appendChild(operator.element.parent);
+		operator.updateElementPreviewAndInputs();
+		operator.updateElementOutputs();
 		operator.updateElementPos();
 		operator.requestCompleteState();
 	}
@@ -104,15 +116,91 @@ class MediaCreatorApp {
 		this.connections.push(connection);
 		this.backgroundSVG.appendChild(connection.element);
 		connection.updateElement(this.viewport, this.backgroundSVG.getBoundingClientRect());
+		this.onInputValueUpdated(connection.destOp);
 	}
 	/** @param {Connection} connection */
 	removeConnection(connection) {
 		if (this.connections.includes(connection)) this.connections.splice(this.connections.indexOf(connection), 1);
 		connection.element.remove();
+		this.onInputValueUpdated(connection.destOp);
 	}
 	updateViewport() {
 		this.operators.forEach((v) => v.updateElementPos());
 		this.connections.forEach((v) => v.updateElement(this.viewport, this.backgroundSVG.getBoundingClientRect()));
+	}
+	/**
+	 * @param {MediaOperatorInstance<?, ?>} srcOp
+	 * @param {number} srcIdx
+	 * @param {MediaOperatorInstance<?, ?>} destOp
+	 * @param {number} destIdx
+	 * @param {boolean} force
+	 */
+	tryCreateConnection(srcOp, srcIdx, destOp, destIdx, force) {
+		if (srcOp.currentState.slowSetupStatus != true || destOp.currentState.slowSetupStatus != true) return false;
+		let srcType = srcOp.currentState.outputs[srcIdx].type;
+		let destType = destOp.currentState.inputTypes[destIdx];
+		if (! srcType.equals(destType)) {
+			if (force) {
+				// try to adapt input to this type
+				destOp.tryAdapt(destIdx, srcType);
+				// check again for correct type
+				destType = destOp.currentState.inputTypes[destIdx];
+				if (! srcType.equals(destType)) return false;
+			} else return false;
+		}
+		// remove other connections on dest
+		for (let c of [...this.connections]) {
+			if (c.destOp == destOp && c.destInputIdx == destIdx) {
+				if (!force) return false; // don't replace existing connection if we don't need to
+				this.removeConnection(c);
+			}
+		}
+		// create new connection
+		let connection = new Connection(srcOp, srcIdx, destOp, destIdx);
+		this.addConnection(connection);
+		return true;
+	}
+	/**
+	 * @param {MediaOperatorInstance<?, ?>} operator
+	 */
+	onOperatorConfigUpdated(operator) {
+		operator.currentState = {
+			config: operator.currentState.config,
+			slowSetupStatus: false
+		};
+		operator.requestCompleteState();
+	}
+	/**
+	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {number} outputIdx
+	 */
+	onOutputValueUpdated(operator, outputIdx) {
+		/** @type {Set<MediaOperatorInstance<?, ?>>} */
+		let affectedOperators = new Set();
+		this.connections.filter((v) => v.sourceOp == operator && v.sourceOutputIdx == outputIdx).forEach((v) => affectedOperators.add(v.destOp));
+		for (let op of affectedOperators) {
+			if (op.currentState.slowSetupStatus == true) op.currentState.outputs.forEach((v, i) => {
+				if (v.currentValue != null && v.needsUpdate == false) {
+					v.needsUpdate = true;
+					queueMicrotask(() => this.onOutputValueUpdated(op, i));
+				}
+			});
+		}
+		for (let op of [operator, ...affectedOperators]) op.updateElementOutputs();
+		this.updateViewport();
+	}
+	/**
+	 * @param {MediaOperatorInstance<?, ?>} operator
+	 */
+	onInputValueUpdated(operator) {
+		// mark all outputs as needs update
+		if (operator.currentState.slowSetupStatus == true) operator.currentState.outputs.forEach((v, i) => {
+			if (v.currentValue != null && v.needsUpdate == false) {
+				v.needsUpdate = true;
+				queueMicrotask(() => this.onOutputValueUpdated(operator, i));
+			}
+		});
+		operator.updateElementOutputs();
 	}
 	/** @param {MediaOperatorInstance<?, ?>} operator */
 	getActualValuesForOperatorInputs(operator) {
@@ -136,13 +224,40 @@ class MediaCreatorApp {
 		let p = operator.getOutputValue(validValues, outputNo);
 		let resultValueHash = await p.promise;
 		// Save newly created value & update DOM
-		(await operator.requestCompleteState()).outputs[outputNo].currentValue = resultValueHash;
-		operator.updateElementPreviewAndInputsAndOutputs();
-		operator.updateElementPos();
+		let outputObj = (await operator.requestCompleteState()).outputs[outputNo];
+		outputObj.currentValue = resultValueHash;
+		outputObj.needsUpdate = false;
+		this.onOutputValueUpdated(operator, outputNo);
 	}
 	// TOUCHES
-	/** @param {TrackedTouch} touch */
-	getTouchMode(touch) {
+	/**
+	 * @param {Element | null} targetElement
+	 * @returns {{ type: "none" } | { type: "operator", operator: MediaOperatorInstance<?, ?> } | { type: "input" | "output", operator: MediaOperatorInstance<?, ?>, idx: number }}
+	 */
+	collideElement(targetElement) {
+		if (targetElement != null) {
+			// Look for clicked operator
+			for (let operator of this.operators) {
+				for (let [idx, e] of [...operator.element.inputContainer.children].entries()) {
+					if (e.contains(targetElement)) return { type: "input", operator, idx }
+				}
+				for (let [idx, e] of [...operator.element.outputContainer.children].entries()) {
+					if (e.contains(targetElement)) return { type: "output", operator, idx }
+				}
+				if (operator.element.parent.contains(targetElement)) return { type: "operator", operator };
+			}
+		}
+		return { type: "none" };
+	}
+	/**
+	 * @param {TrackedTouch} touch
+	 * @param {Element | null} targetElement
+	 */
+	getTouchMode(touch, targetElement) {
+		let collideResult = this.collideElement(targetElement);
+		if (collideResult.type == "operator") return new ClickOrMoveOperatorTouchMode(touch, collideResult.operator);
+		if (collideResult.type == "input") return new DrawConnectionFromInputTouchMode(touch, collideResult.operator, collideResult.idx);
+		if (collideResult.type == "output") return new DrawConnectionFromOutputTouchMode(touch, collideResult.operator, collideResult.idx);
 		return new PanTouchMode(touch);
 	}
 	addMouseEventListeners() {
@@ -165,7 +280,8 @@ class MediaCreatorApp {
 				var idx = this.touches.findIndex((v) => v.id == touchID)
 				if (idx == -1) {
 					// New touch!
-					var touch = new TrackedTouch(this, rel(touchList[i].clientX, touchList[i].clientY), touchID)
+					let target = touchList[i].target;
+					var touch = new TrackedTouch(this, rel(touchList[i].clientX, touchList[i].clientY), target instanceof Element ? target : null, touchID)
 					this.touches.push(touch);
 				} else {
 					// Update existing touch!
@@ -183,7 +299,8 @@ class MediaCreatorApp {
 		// Mouse Listeners
 		mainContainer.addEventListener("mousedown", (e) => {
 			this.touches.filter((v) => v.id == 0).forEach((v) => v.cancel());
-			this.touches.push(new TrackedTouch(this, rel(e.clientX, e.clientY), 0));
+			let target = e.target;
+			this.touches.push(new TrackedTouch(this, rel(e.clientX, e.clientY), target instanceof Element ? target : null, 0));
 		});
 		mainContainer.addEventListener("mousemove", (e) => {
 			if (e.buttons > 0) {
@@ -213,15 +330,16 @@ class MediaCreatorApp {
 class TrackedTouch {
 	/**
 	 * @param {MediaCreatorApp} app
+	 * @param {Element | null} targetElement
 	 * @param {Point} initialPos
 	 * @param {number} id
 	 */
-	constructor(app, initialPos, id) {
+	constructor(app, initialPos, targetElement, id) {
 		this.app = app
 		this.x = initialPos.x
 		this.y = initialPos.y
 		this.id = id
-		this.mode = app.getTouchMode(this)
+		this.mode = app.getTouchMode(this, targetElement)
 	}
 	/**
 	 * @param {Point} newPos
@@ -276,6 +394,10 @@ class TouchMode {
 	}
 }
 class PanTouchMode extends TouchMode {
+	/** @param {TrackedTouch} touch */
+	constructor(touch) {
+		super(touch);
+	}
 	/**
 	 * @param {number} previousX
 	 * @param {number} previousY
@@ -304,6 +426,182 @@ class PanTouchMode extends TouchMode {
 	}
 	toString() {
 		return `PanTouchMode {}`
+	}
+}
+class ClickOrMoveOperatorTouchMode extends TouchMode {
+	/**
+	 * @param {TrackedTouch} touch
+	 * @param {MediaOperatorInstance<?, ?>} operator
+	 */
+	constructor(touch, operator) {
+		super(touch);
+		this.operator = operator;
+		this.movement = 0;
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 * @param {number} newX
+	 * @param {number} newY
+	 */
+	onMove(previousX, previousY, newX, newY) {
+		let dx = newX - previousX;
+		let dy = newY - previousY;
+		this.movement += Math.hypot(dx, dy);
+		// move operator
+		this.operator.pos.x += dx/this.touch.app.viewport.zoom;
+		this.operator.pos.y += dy/this.touch.app.viewport.zoom;
+		this.touch.app.updateViewport();
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 */
+	onEnd(previousX, previousY) {
+		if (this.movement < 5) {
+			console.log("click on operator!", this.operator);
+		}
+	}
+	toString() {
+		return `ClickOrMoveOperatorTouchMode {}`
+	}
+}
+class DrawConnectionFromOutputTouchMode extends TouchMode {
+	/**
+	 * @param {TrackedTouch} touch
+	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {number} outputIdx
+	 */
+	constructor(touch, operator, outputIdx) {
+		super(touch);
+		this.operator = operator;
+		this.outputIdx = outputIdx;
+		this.startPos = { x: this.touch.x, y: this.touch.y };
+		this.displayElement = document.createElementNS("http://www.w3.org/2000/svg", "path");
+		this.displayElement.setAttribute("fill", "none");
+		this.displayElement.setAttribute("stroke", "white");
+		this.displayElement.setAttribute("stroke-linecap", "round");
+		this.displayElement.setAttribute("stroke-width", String(3 * this.touch.app.viewport.zoom));
+		this.touch.app.backgroundSVG.appendChild(this.displayElement);
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 * @param {number} newX
+	 * @param {number} newY
+	 */
+	onMove(previousX, previousY, newX, newY) {
+		this.displayElement.setAttribute("d", Connection.getPath(
+			document.body.getBoundingClientRect(),
+			this.touch.app.viewport.zoom,
+			this.startPos,
+			{ x: newX, y: newY }
+		));
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 */
+	onEnd(previousX, previousY) {
+		this.displayElement.remove();
+		// Attempt to finish connection
+		let box = this.touch.app.backgroundSVG.getBoundingClientRect();
+		let targetElement = document.elementFromPoint(previousX+box.left, previousY+box.top);
+		let targetObj = this.touch.app.collideElement(targetElement);
+		if (targetObj.type == "input") {
+			// finish connection
+			this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, targetObj.idx, true);
+		}
+		if (targetObj.type == "operator" && targetObj.operator.currentState.slowSetupStatus == true && this.operator.currentState.slowSetupStatus == true) {
+			// look for correctly typed inputs
+			for (let i = 0; i < targetObj.operator.currentState.inputTypes.length; i++) {
+				let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, i, false);
+				if (worked) break;
+			}
+			// attempt to adapt operator to new input
+			targetObj.operator.tryAdapt(null, this.operator.currentState.outputs[this.outputIdx].type);
+			// check again for correctly typed inputs
+			for (let i = 0; i < targetObj.operator.currentState.inputTypes.length; i++) {
+				let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, i, false);
+				if (worked) break;
+			}
+		}
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 */
+	onCancel(previousX, previousY) {
+		this.displayElement.remove();
+	}
+	toString() {
+		return `DrawConnectionFromOutputTouchMode {}`
+	}
+}
+class DrawConnectionFromInputTouchMode extends TouchMode {
+	/**
+	 * @param {TrackedTouch} touch
+	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {number} inputIdx
+	 */
+	constructor(touch, operator, inputIdx) {
+		super(touch);
+		this.operator = operator;
+		this.inputIdx = inputIdx;
+		[...this.touch.app.connections].filter((v) => v.destOp == operator && v.destInputIdx == inputIdx).forEach((v) => this.touch.app.removeConnection(v));
+		this.startPos = { x: this.touch.x, y: this.touch.y };
+		this.displayElement = document.createElementNS("http://www.w3.org/2000/svg", "path");
+		this.displayElement.setAttribute("fill", "none");
+		this.displayElement.setAttribute("stroke", "white");
+		this.displayElement.setAttribute("stroke-linecap", "round");
+		this.displayElement.setAttribute("stroke-width", String(3 * this.touch.app.viewport.zoom));
+		this.touch.app.backgroundSVG.appendChild(this.displayElement);
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 * @param {number} newX
+	 * @param {number} newY
+	 */
+	onMove(previousX, previousY, newX, newY) {
+		this.displayElement.setAttribute("d", Connection.getPath(
+			document.body.getBoundingClientRect(),
+			this.touch.app.viewport.zoom,
+			{ x: newX, y: newY },
+			this.startPos
+		));
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 */
+	onEnd(previousX, previousY) {
+		this.displayElement.remove();
+		// Attempt to finish connection
+		let box = this.touch.app.backgroundSVG.getBoundingClientRect();
+		let targetElement = document.elementFromPoint(previousX+box.left, previousY+box.top);
+		let targetObj = this.touch.app.collideElement(targetElement);
+		if (targetObj.type == "output") {
+			// finish connection
+			this.touch.app.tryCreateConnection(targetObj.operator, targetObj.idx, this.operator, this.inputIdx, true);
+		}
+		if (targetObj.type == "operator" && targetObj.operator.currentState.slowSetupStatus == true && this.operator.currentState.slowSetupStatus == true) {
+			// look for correctly typed inputs
+			for (let i = 0; i < targetObj.operator.currentState.inputTypes.length; i++) {
+				let worked = this.touch.app.tryCreateConnection(targetObj.operator, i, this.operator, this.inputIdx, false);
+				if (worked) break;
+			}
+		}
+	}
+	/**
+	 * @param {number} previousX
+	 * @param {number} previousY
+	 */
+	onCancel(previousX, previousY) {
+		this.displayElement.remove();
+	}
+	toString() {
+		return `DrawConnectionFromInputTouchMode {}`
 	}
 }
 
@@ -340,6 +638,17 @@ class ImageMediaType extends MediaType {
 	async save(value) {
 		let d = Date.now()
 		return value.convertToBlob({ type: "image/png" }).then((v) => (console.warn("encoding PNG took", Date.now()-d, "ms"), v));
+	}
+	/**
+	 * @param {OffscreenCanvas} value
+	 * @param {HTMLCanvasElement} canvas
+	 */
+	async drawPreviewImage(value, canvas) {
+		canvas.width = value.width;
+		canvas.height = value.height;
+		let ctx = canvas.getContext('2d');
+		if (ctx == null) throw new Error("missing context");
+		ctx.drawImage(value, 0, 0);
 	}
 	getAppearance() {
 		return {
@@ -407,6 +716,7 @@ let mo_raw_image = {
 			}
 		})
 	],
+	tryAdapt: (config, setupResult, input, newType) => ({ config, setupResult }),
 	configEquals: (a, b) => a.fileHash == b.fileHash,
 	makePreviewElement: (config) => {
 		let e = document.createElement("div");
@@ -437,6 +747,7 @@ let mo_resize = {
 			}
 		})
 	],
+	tryAdapt: (config, setupResult, input, newType) => newType instanceof ImageMediaType ? { config: { inType: newType, width: config.width, height: config.height }, setupResult } : { config, setupResult },
 	configEquals: (a, b) => a.inType.equals(b.inType) && a.width == b.width && a.height == b.height,
 	makePreviewElement: (config) => {
 		let e = document.createElement("div");
@@ -450,18 +761,43 @@ let mo_resize = {
 let app = new MediaCreatorApp();
 app.addMouseEventListeners();
 
+(function f() { requestAnimationFrame(f) })(); // So APPARENTLY... if there's nothing in the JS work queue, Chrome will just -forget- to convert canvases to blobs? So okay then. Here's some more work, Google Chrome. I hope you're happy.
+
 let op1 = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_raw_image);
 app.addOperator(op1);
 
-let op2 = new MediaOperatorInstance(app, { x: 100, y: 500 }, mo_resize);
-op2.currentState.config.inType.width = 854;
-op2.currentState.config.inType.height = 480;
-op2.currentState.config.width = 300;
-op2.currentState.config.height = 1000;
-app.addOperator(op2);
+{
+	let op2 = new MediaOperatorInstance(app, { x: 100, y: 500 }, mo_resize);
+	op2.currentState.config.inType.width = 854;
+	op2.currentState.config.inType.height = 480;
+	op2.currentState.config.width = 100;
+	op2.currentState.config.height = 1000;
+	app.addOperator(op2);
 
-let c = new Connection(op1, 0, op2, 0);
-app.addConnection(c);
+	{
+		let op2b = new MediaOperatorInstance(app, { x: 600, y: 450 }, mo_resize);
+		op2b.currentState.config.inType.width = 854;
+		op2b.currentState.config.inType.height = 480;
+		op2b.currentState.config.width = 100;
+		op2b.currentState.config.height = 1000;
+		app.addOperator(op2b);
+	}
+
+	// let c = new Connection(op1, 0, op2, 0);
+	// app.addConnection(c);
+
+	{
+		let op3 = new MediaOperatorInstance(app, { x: 250, y: 800 }, mo_resize);
+		op3.currentState.config.inType.width = 100;
+		op3.currentState.config.inType.height = 1000;
+		op3.currentState.config.width = 500;
+		op3.currentState.config.height = 500;
+		app.addOperator(op3);
+
+		// let c = new Connection(op2, 0, op3, 0);
+		// app.addConnection(c);
+	}
+}
 
 (() => {
 	let e = document.createElement("input");
@@ -471,10 +807,7 @@ app.addConnection(c);
 		let file = e.files?.[0];
 		if (file == undefined) return console.error("missing file");
 		// set for op
-		op1.currentState = {
-			config: { file },
-			slowSetupStatus: false
-		};
-		op1.requestCompleteState();
+		op1.currentState.config.file = file;
+		app.onOperatorConfigUpdated(op1);
 	});
 })();
