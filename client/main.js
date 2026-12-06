@@ -28,31 +28,86 @@ class Viewport {
 		this.zoom *= amount
 	}
 }
+class Connection {
+	/**
+	 * @param {MediaOperatorInstance<?, ?>} sourceOp
+	 * @param {number} sourceOutputIdx
+	 * @param {MediaOperatorInstance<?, ?>} destOp
+	 * @param {number} destInputIdx
+	 */
+	constructor(sourceOp, sourceOutputIdx, destOp, destInputIdx) {
+		this.sourceOp = sourceOp;
+		this.sourceOutputIdx = sourceOutputIdx;
+		this.destOp = destOp;
+		this.destInputIdx = destInputIdx;
+		this.element = document.createElementNS("http://www.w3.org/2000/svg", "path");
+		this.element.setAttribute("fill", "none");
+		this.element.setAttribute("stroke", "white");
+		this.element.setAttribute("stroke-linecap", "round");
+	}
+	/**
+	 * @param {Viewport} viewport
+	 * @param {DOMRect} containerRect
+	 */
+	updateElement(viewport, containerRect) {
+		let sourcePosRect = this.sourceOp.element.outputContainer.children[this.sourceOutputIdx].getBoundingClientRect();
+		let sourcePos = { x: sourcePosRect.left+(sourcePosRect.width/2), y: sourcePosRect.bottom };
+		let destPosRect = this.destOp.element.inputContainer.children[this.destInputIdx].getBoundingClientRect();
+		let destPos = { x: destPosRect.left+(destPosRect.width/2), y: destPosRect.top };
+		// Find path points
+		let ctrlPointDist = 100 * viewport.zoom;
+		let p1 = [sourcePos.x-containerRect.left, sourcePos.y-containerRect.top];
+		let p2 = [sourcePos.x-containerRect.left, sourcePos.y-containerRect.top + ctrlPointDist];
+		let p3 = [destPos.x-containerRect.left, destPos.y-containerRect.top - ctrlPointDist];
+		let p4 = [destPos.x-containerRect.left, destPos.y-containerRect.top];
+		// Generate path
+		let path = `M ${p1[0]} ${p1[1]} C ${p2[0]} ${p2[1]} ${p3[0]} ${p3[1]} ${p4[0]} ${p4[1]}`;
+		this.element.setAttribute("d", path);
+		this.element.setAttribute("stroke-width", String(3 * viewport.zoom));
+	}
+}
 class MediaCreatorApp {
 	constructor() {
 		this.viewport = new Viewport();
 		/** @type {TrackedTouch[]} */
 		this.touches = [];
+		this.backgroundSVG = document.body.querySelector("#canvasBackgroundSVG") ?? (() => {
+			console.error("MISSING BACKGROUND SVG");
+			return document.createElementNS("http://www.w3.org/2000/svg", "svg")
+		})();
 		// Project:
 		/** @type {MediaOperatorInstance<?, ?>[]} */
 		this.operators = [];
+		/** @type {Connection[]} */
 		this.connections = [];
 		this.currentTask = null;
 	}
 	/** @param {MediaOperatorInstance<?, ?>} operator */
 	addOperator(operator) {
 		this.operators.push(operator);
-		operator.updateElementPreviewAndInputsAndOutputs();
 		document.body.querySelector("#mainContainer")?.appendChild(operator.element.parent);
 		operator.updateElementPos();
+		operator.requestCompleteState();
 	}
 	/** @param {MediaOperatorInstance<?, ?>} operator */
 	removeOperator(operator) {
 		if (this.operators.includes(operator)) this.operators.splice(this.operators.indexOf(operator), 1);
 		operator.element.parent.remove();
 	}
+	/** @param {Connection} connection */
+	addConnection(connection) {
+		this.connections.push(connection);
+		this.backgroundSVG.appendChild(connection.element);
+		connection.updateElement(this.viewport, this.backgroundSVG.getBoundingClientRect());
+	}
+	/** @param {Connection} connection */
+	removeConnection(connection) {
+		if (this.connections.includes(connection)) this.connections.splice(this.connections.indexOf(connection), 1);
+		connection.element.remove();
+	}
 	updateViewport() {
 		this.operators.forEach((v) => v.updateElementPos());
+		this.connections.forEach((v) => v.updateElement(this.viewport, this.backgroundSVG.getBoundingClientRect()));
 	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?>} operator
@@ -66,7 +121,7 @@ class MediaCreatorApp {
 			let p = operator.getOutputValue([window.temp1], outputNo);
 			p.debug();
 			let resultValueHash = await p.promise;
-			operator.currentOutputs[outputNo] = resultValueHash;
+			(await operator.requestCompleteState()).outputs[outputNo].currentValue = resultValueHash;
 			operator.updateElementPreviewAndInputsAndOutputs();
 			operator.updateElementPos();
 		})();
@@ -244,7 +299,7 @@ class PanTouchMode extends TouchMode {
 /** @extends {MediaType<OffscreenCanvas>} */
 class ImageMediaType extends MediaType {
 	/**
-	 * @param {"rgb" | "rgba" | "l"} mode
+	 * @param {"RGB" | "RGBA" | "L"} mode
 	 * @param {number} width
 	 * @param {number} height
 	 */
@@ -270,7 +325,7 @@ class ImageMediaType extends MediaType {
 	/** @param {OffscreenCanvas} value */
 	async save(value) {
 		let d = Date.now()
-		return value.convertToBlob({ type: "image/png" }).then((v) => (console.warn("end", Date.now()-d), v));
+		return value.convertToBlob({ type: "image/png" }).then((v) => (console.warn("encoding PNG took", Date.now()-d, "ms"), v));
 	}
 	getAppearance() {
 		return {
@@ -296,45 +351,83 @@ class ImageMediaType extends MediaType {
 		await new Promise((resolve) => image.addEventListener("load", resolve, { once: true }));
 		URL.revokeObjectURL(url);
 		// inspect loaded image
-		/** @type {"rgb" | "rgba" | "l"} */
-		let mode = "rgba"; // :/
+		/** @type {"RGB" | "RGBA" | "L"} */
+		let mode = "RGBA"; // :/
 		let width = image.naturalWidth;
 		let height = image.naturalHeight;
 		return { type: new ImageMediaType(mode, width, height), image };
 	}
 }
-/** @type {MediaOperatorDefinition<{ inType: ImageMediaType, width: number, height: number }, MediaValue<OffscreenCanvas>>} */
+
+/** @type {MediaOperatorDefinition<{ file: File }, { fileHash: string, imageType: ImageMediaType }>} */
+let mo_raw_image = {
+	defaultConfig: () => ({ file: new File([], "ERROR_MISSING_FILE.png") }),
+	slowSetup: async (config) => {
+		// get hash
+		let hash = BlobStore.hashBlob(config.file);
+		// load image
+		let url = URL.createObjectURL(config.file);
+		let image = new Image();
+		image.src = url;
+		await new Promise((resolve) => image.addEventListener("load", resolve, { once: true }));
+		URL.revokeObjectURL(url);
+		// get image type
+		let type = new ImageMediaType("RGBA", image.naturalWidth, image.naturalHeight);
+		// finish
+		return { fileHash: await hash, imageType: type };
+	},
+	getInputs: (config) => [],
+	getOutputs: (config) => [
+		/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+			type: config.imageType,
+			id: config.fileHash,
+			exec: (inputs) => {
+				// start progress
+				let p = new Progress();
+				(async () => {
+					// dereference config hash
+					let hashObj = new MediaValueHash(config.imageType, config.fileHash);
+					return await hashObj.getParsedValue();
+				})().then((v) => p.setResult(v));
+				return p;
+			}
+		})
+	],
+	configEquals: (a, b) => a.fileHash == b.fileHash,
+	makePreviewElement: (config) => {
+		let e = document.createElement("div");
+		e.innerHTML = `<h4>Resize</h4><p>to ${config.imageType.width}x${config.imageType.height}</p>`;
+		return e;
+	}
+}
+/** @type {MediaOperatorDefinition<{ inType: ImageMediaType, width: number, height: number }, {}>} */
 let mo_resize = {
-	defaultConfig: () => ({ inType: new ImageMediaType("rgba", 500, 500), width: 500, height: 500 }),
+	defaultConfig: () => ({ inType: new ImageMediaType("RGBA", 500, 500), width: 500, height: 500 }),
+	slowSetup: async (config) => ({}),
+	getInputs: (config) => [config.inType],
+	getOutputs: (config) => [
+		/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+			type: new ImageMediaType(config.inType.mode, config.width, config.height),
+			id: `${config.inType.mode} ${config.inType.width} ${config.inType.height} -> ${config.width} ${config.height}`,
+			exec: (inputs) => {
+				let inputCanvas = inputs[0].cast(config.inType)
+				// resize the image
+				let newCanvas = new OffscreenCanvas(config.width, config.height);
+				let ctx = newCanvas.getContext('2d');
+				if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+				ctx.drawImage(inputCanvas.value, 0, 0, config.width, config.height);
+				// finish
+				let outputValue = new MediaValue(new ImageMediaType(config.inType.mode, config.width, config.height), newCanvas);
+				return Progress.instant(outputValue);
+			}
+		})
+	],
+	configEquals: (a, b) => a.inType.equals(b.inType) && a.width == b.width && a.height == b.height,
 	makePreviewElement: (config) => {
 		let e = document.createElement("div");
 		e.innerHTML = `<h4>Resize</h4><p>to ${config.width}x${config.height}</p>`;
 		return e;
-	},
-	getInputs: (config) => [config.inType],
-	getOutputs: (config) => [{ type: new ImageMediaType(config.inType.mode, config.width, config.height), timeWeight: 0 }],
-	execMain: (config, inputs) => {
-		let inputCanvas = inputs[0].cast(config.inType)
-		// start
-		let p = new Progress();
-		(async () => {
-			// resize the image
-			let newCanvas = new OffscreenCanvas(config.width, config.height);
-			let ctx = newCanvas.getContext('2d');
-			if (ctx == null) return p.crash("missing ctx", newCanvas);
-			ctx.drawImage(inputCanvas.value, 0, 0, config.width, config.height);
-			// finish
-			p.setProgress(1);
-			return new MediaValue(new ImageMediaType(config.inType.mode, config.width, config.height), newCanvas);
-		})().then((v) => p.setResult(v));
-		return p;
-	},
-	execOutput: (mainResult, output) => {
-		if (output == 0) return Progress.instant(mainResult);
-		else throw new RangeError("cannot get output " + output);
-	},
-	configEquals: (a, b) => a.inType.equals(b.inType) && a.width == b.width && a.height == b.height,
-	mainResultEquals: (a, b) => a.equals(b)
+	}
 }
 
 // main script (TEST!)
@@ -343,11 +436,21 @@ let app = new MediaCreatorApp();
 app.addMouseEventListeners();
 
 let op = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_resize);
-op.config.inType.width = 854;
-op.config.inType.height = 480;
-op.config.width = 1920;
-op.config.height = 1080;
+op.currentState.config.inType.width = 854;
+op.currentState.config.inType.height = 480;
+op.currentState.config.width = 1920;
+op.currentState.config.height = 1080;
 app.addOperator(op);
+
+// let op2 = new MediaOperatorInstance(app, { x: 100, y: 500 }, mo_resize);
+// op2.currentState.config.inType.width = 1920;
+// op2.currentState.config.inType.height = 1080;
+// op2.currentState.config.width = 300;
+// op2.currentState.config.height = 1000;
+// app.addOperator(op2);
+
+// let c = new Connection(op, 0, op2, 0);
+// app.addConnection(c);
 
 (() => {
 	let e = document.createElement("input");

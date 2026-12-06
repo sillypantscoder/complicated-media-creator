@@ -194,6 +194,18 @@ class Progress {
 		})
 		return p;
 	}
+	/**
+	 * @template T
+	 * @param {string} reason
+	 * @param {Object} additionalInfo
+	 * @returns {Progress<T>}
+	 */
+	static instacrash(reason, additionalInfo) {
+		/** @type {Progress<T>} */
+		let p = new Progress();
+		p.crash(reason, additionalInfo);
+		return p;
+	}
 	/** @param {number} p */
 	setProgress(p) {
 		this.progress = p;
@@ -239,7 +251,16 @@ class Progress {
 	debug() {
 		this.onProgressUpdated.push((pv) => console.log("p:", pv));
 		this.onCrash.push((reason, additionalInfo) => console.error("ERROR IN PROGRESS TASK:", reason, additionalInfo));
-		this.then((r) => console.log("result:", r));
+		this.then((r) => {
+			console.log("result:", r)
+			if (r instanceof MediaValueHash) {
+				let blob = BlobStore.get(r.valueHash);
+				window.open(URL.createObjectURL(blob), '_blank');
+			}
+			if (r instanceof MediaValue) {
+				r.type.save(r.value).then((blob) => window.open(URL.createObjectURL(blob), '_blank'));
+			}
+		});
 	}
 }
 class CMCDialog {

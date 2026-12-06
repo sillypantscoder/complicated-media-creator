@@ -95,22 +95,34 @@ class MediaValue {
 	}
 	/** @param {MediaValue<any>} other */
 	async equals(other) {
+		if (! this.type.equals(other.type)) return false;
 		let hash1 = this.saveAndHash();
 		let hash2 = other.saveAndHash();
 		return (await hash1).valueHash == (await hash2).valueHash;
 	}
 }
 /**
- * @template T Config type
- * @template V Main result type
- * @typedef {{ defaultConfig: () => T, makePreviewElement: (config: T) => HTMLElement, getInputs: (config: T) => MediaType<?>[], getOutputs: (config: T) => { type: MediaType<?>, timeWeight: number }[], execMain: (config: T, inputs: MediaValue<?>[]) => Progress<V>, execOutput: (mainResult: V, output: number) => Progress<MediaValue<?>>, configEquals: (a: T, b: T) => boolean, mainResultEquals: (a: V, b: V) => Promise<boolean> }} MediaOperatorDefinition
+ * The ID should uniquely identify this output, taking into account the config state, type of this output, and any other output-specific information.
+ * @template T
+ * @typedef {{ type: MediaType<T>, id: string, exec: (inputs: MediaValue<?>[]) => Progress<MediaValue<T>> }} MediaOperatorDefinedOutput
  */
-
 /**
- * @template T Config type
- * @template V Main result type
+ * @template {Object} T Saved config type
+ * @template {Object} V Generated config type
+ * @typedef {{ defaultConfig: () => T, slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement }} MediaOperatorDefinition
+ */
+/**
+ * @template {Object} T Saved config type
+ * @template {Object} V Generated config type
+ * @typedef {{ config: T, slowSetupStatus: true, setupResult: T & V, inputTypes: MediaType<?>[], outputs: (MediaOperatorDefinedOutput<?> & { currentValue: MediaValueHash<?> | null })[] }} CompleteMOIState
+ */
+/**
+ * @template {Object} T Saved config type
+ * @template {Object} V Generated config type
  */
 class MediaOperatorInstance {
+	/** @type {Map<string, MediaValue<?>>} */
+	static GLOBAL_OUTPUT_RESULT_CACHE = new Map(); // map key format: "{operator_id}..{inputhash1}.{inputhash2}.{inputhash3}" etc
 	/**
 	 * @param {MediaCreatorApp} app
 	 * @param {{ x: number, y: number }} pos
@@ -120,13 +132,11 @@ class MediaOperatorInstance {
 		this.app = app;
 		this.pos = pos;
 		this.operator = operator;
-		this.config = operator.defaultConfig();
-		/** @type {(MediaValueHash<?> | null)[]} */
-		this.currentOutputs = [];
-		/** @type {Map<{ inputs: MediaValueHash<?>[], config: T }, V>} */
-		this.mainResultCache = new Map();
-		/** @type {Map<{ mainResult: V, output: number }, MediaValueHash<?>>} */
-		this.outputCache = new Map();
+		/** @type {{ config: T, slowSetupStatus: false | Promise<CompleteMOIState<T, V>> } | CompleteMOIState<T, V>} */
+		this.currentState = {
+			config: operator.defaultConfig(),
+			slowSetupStatus: false
+		};
 		this.element = MediaOperatorInstance.createElement();
 	}
 	static createElement() {
@@ -149,12 +159,18 @@ class MediaOperatorInstance {
 		this.element.parent.style.top = `${centerPos.y - (box.height / 20000000)}px`;
 	}
 	updateElementPreviewAndInputsAndOutputs() {
+		if (this.currentState.slowSetupStatus != true) {
+			this.element.parent.style.filter = "brightness(0.5)";
+			return;
+		} else {
+			this.element.parent.style.filter = "";
+		}
 		// preview
 		[...this.element.mainContainer.children].forEach((v) => v.remove());
-		this.element.mainContainer.appendChild(this.operator.makePreviewElement(this.config));
+		this.element.mainContainer.appendChild(this.operator.makePreviewElement(this.currentState.setupResult));
 		// inputs
 		[...this.element.inputContainer.children].forEach((v) => v.remove());
-		for (let input of this.operator.getInputs(this.config)) {
+		for (let input of this.operator.getInputs(this.currentState.setupResult)) {
 			// make element for this input
 			let a = input.getAppearance();
 			let e = this.element.inputContainer.appendChild(document.createElement("div"));
@@ -163,26 +179,26 @@ class MediaOperatorInstance {
 		}
 		// outputs
 		[...this.element.outputContainer.children].forEach((v) => v.remove());
-		/** @type {(MediaValueHash<any> | null)[]} */
-		let newOutputs = [];
-		for (let output of this.operator.getOutputs(this.config)) {
+		for (let [idx, output] of this.operator.getOutputs(this.currentState.setupResult).entries()) {
 			// make element for this output
 			let a = output.type.getAppearance();
 			let e = this.element.outputContainer.appendChild(document.createElement("div"));
 			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.5em; display: flex; flex-direction: row; justify-content: space-evenly;"><button class="theme-btn">R</button><button class="theme-btn">X</button><img style="height: 1em;"><button class="theme-btn">E</button></div>`;
 			e.children[0].textContent = a.text;
 			// recalc button
-			let idx = newOutputs.length;
 			e.children[1].children[0].addEventListener("click", () => this.app.requestTask(this, idx));
 			// output
-			let outputValue = this.currentOutputs[idx];
+			let outputValue = this.currentState.outputs[idx].currentValue;
 			if (outputValue != null) {
-				newOutputs.push(outputValue);
 				// x button
 				e.children[1].children[1].addEventListener("click", () => {
-					this.currentOutputs[idx] = null;
-					this.updateElementPreviewAndInputsAndOutputs();
-					this.updateElementPos();
+					if (this.currentState.slowSetupStatus == true) {
+						// Remove output value
+						this.currentState.outputs[idx].currentValue = null;
+						// Update
+						this.updateElementPreviewAndInputsAndOutputs();
+						this.updateElementPos();
+					}
 				});
 				// display
 				outputValue.getParsedValue().then((v) => {
@@ -195,87 +211,60 @@ class MediaOperatorInstance {
 					});
 				});
 			} else {
-				newOutputs.push(null);
 				e.children[1].children[1].remove();
 				e.children[1].children[1].remove();
 				e.children[1].children[1].remove();
 			}
 		}
-		this.currentOutputs = newOutputs;
 	}
-	/** @param {MediaValueHash<?>[]} inputs */
-	findMainResultCacheEntry(inputs) {
-		for (let v of this.mainResultCache.entries()) {
-			if (inputs.length != v[0].inputs.length) continue;
-			for (let i = 0; i < inputs.length; i++) {
-				if (! inputs[i].equals(v[0].inputs[i])) continue;
-			}
-			if (! this.operator.configEquals(this.config, v[0].config)) continue;
-			return v[1];
-		}
-		return null;
-	}
-	/**
-	 * @param {V} mainResult
-	 * @param {number} output
-	 * @returns {Progress<MediaValueHash<?>>}
-	 */
-	getOutputFromMainResult(mainResult, output) {
-		let p = new Progress();
-		(async () => {
-			// check for cached output
-			for (let v of this.outputCache.entries()) {
-				if (output != v[0].output) continue;
-				if (! await this.operator.mainResultEquals(mainResult, v[0].mainResult)) continue;
-				return p.setResult(v[1]);
-			}
-			// create new output
-			let o = this.operator.execOutput(mainResult, output);
-			p.trackProgress(o);
-			o.then((v) => v.saveAndHash()).then((outputValueHash) => {
-				this.outputCache.set({ mainResult, output }, outputValueHash);
-				p.setResult(outputValueHash);
-			});
-		})();
-		return p;
+	/** @returns {Promise<CompleteMOIState<T, V>>} */
+	requestCompleteState() {
+		if (this.currentState.slowSetupStatus == true) return Promise.resolve(this.currentState);
+		if (this.currentState.slowSetupStatus == false) {
+			// Initiate slow setup
+			return this.currentState.slowSetupStatus = (async () => {
+				let generatedConfig = await this.operator.slowSetup(this.currentState.config);
+				let setupResult = Object.assign({}, this.currentState.config, generatedConfig);
+				this.currentState = {
+					config: this.currentState.config,
+					slowSetupStatus: true,
+					setupResult,
+					inputTypes: this.operator.getInputs(setupResult),
+					outputs: this.operator.getOutputs(setupResult).map((v) => Object.assign(v, { currentValue: null }))
+				};
+				this.updateElementPreviewAndInputsAndOutputs();
+				this.updateElementPos();
+				return this.currentState;
+			})();
+		} else return this.currentState.slowSetupStatus;
 	}
 	/**
 	 * @param {MediaValueHash<?>[]} inputs
-	 * @param {number} output
+	 * @param {number} outputIdx
 	 * @returns {Progress<MediaValueHash<?>>}
 	 */
-	getOutputValue(inputs, output) {
-		// check for cached main result
-		let cachedResult = this.findMainResultCacheEntry(inputs);
-		if (cachedResult != null) {
-			// Use cached main result to get output
-			return this.getOutputFromMainResult(cachedResult, output);
-		} else {
-			// Compound progress setup
-			let p = new Progress();
-			let outputTimeWeight = this.operator.getOutputs(this.config)[output].timeWeight;
-			let mainResultPart = 1 / (1 + outputTimeWeight);
-			let outputResultPart = outputTimeWeight / (1 + outputTimeWeight);
-			// Get main result
-			(async () => {
-				let inputValues = [];
-				for (let i of inputs) inputValues.push(await i.getParsedValue());
-				return inputValues;
-			})().then((inputValues) => {
-				let mainProgress = this.operator.execMain(this.config, inputValues);
-				p.trackProgress(mainProgress, (pv) => mainResultPart*pv);
-				mainProgress.then((mainResult) => {
-					// Cache the result
-					this.mainResultCache.set({ inputs, config: this.config }, mainResult);
-					// Get output
-					let outputValue = this.getOutputFromMainResult(mainResult, output);
-					p.trackProgress(outputValue, (pv) => mainResultPart+(pv*outputResultPart));
-					outputValue.then((outputValueHash) => {
-						p.setResult(outputValueHash);
-					});
-				});
-			});
-			return p;
+	getOutputValue(inputs, outputIdx) { let p = new Progress(); (async () => {
+		// get complete state
+		let completeState = await this.requestCompleteState();
+		let output = completeState.outputs[outputIdx];
+		// [TODO] check for cached output
+		// setup compound progress
+		let outputRelativeTime = 10;
+		let outputTime = outputRelativeTime / (outputRelativeTime + inputs.length);
+		let miscTime = 1 / (outputRelativeTime + inputs.length);
+		// dereference all inputs
+		/** @type {MediaValue<?>[]} */
+		let inputValues = [];
+		for (let input of inputs) {
+			inputValues.push(await input.getParsedValue());
+			p.setProgress(miscTime * inputValues.length);
 		}
-	}
+		// compute output value
+		let outputValue = output.exec(inputValues);
+		p.trackProgress(outputValue, (pv) => (1 - outputTime) + (outputTime * pv));
+		outputValue.then((value) => value.saveAndHash().then((v) => {
+			// [TODO] Cache the result
+			p.setResult(v);
+		}));
+	})(); return p; }
 }
