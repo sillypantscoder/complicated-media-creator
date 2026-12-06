@@ -186,7 +186,7 @@ class MediaOperatorInstance {
 			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.5em; display: flex; flex-direction: row; justify-content: space-evenly;"><button class="theme-btn">R</button><button class="theme-btn">X</button><img style="height: 1em;"><button class="theme-btn">E</button></div>`;
 			e.children[0].textContent = a.text;
 			// recalc button
-			e.children[1].children[0].addEventListener("click", () => this.app.requestTask(this, idx));
+			e.children[1].children[0].addEventListener("click", () => this.app.requestTaskUpdateOutputValue(this, idx));
 			// output
 			let outputValue = this.currentState.outputs[idx].currentValue;
 			if (outputValue != null) {

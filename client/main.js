@@ -50,9 +50,9 @@ class Connection {
 	 * @param {DOMRect} containerRect
 	 */
 	updateElement(viewport, containerRect) {
-		let sourcePosRect = this.sourceOp.element.outputContainer.children[this.sourceOutputIdx].getBoundingClientRect();
+		let sourcePosRect = (this.sourceOp.element.outputContainer.children[this.sourceOutputIdx] ?? this.sourceOp.element.outputContainer).getBoundingClientRect();
 		let sourcePos = { x: sourcePosRect.left+(sourcePosRect.width/2), y: sourcePosRect.bottom };
-		let destPosRect = this.destOp.element.inputContainer.children[this.destInputIdx].getBoundingClientRect();
+		let destPosRect = (this.destOp.element.inputContainer.children[this.destInputIdx] ?? this.destOp.element.inputContainer).getBoundingClientRect();
 		let destPos = { x: destPosRect.left+(destPosRect.width/2), y: destPosRect.top };
 		// Find path points
 		let ctrlPointDist = 100 * viewport.zoom;
@@ -64,6 +64,11 @@ class Connection {
 		let path = `M ${p1[0]} ${p1[1]} C ${p2[0]} ${p2[1]} ${p3[0]} ${p3[1]} ${p4[0]} ${p4[1]}`;
 		this.element.setAttribute("d", path);
 		this.element.setAttribute("stroke-width", String(3 * viewport.zoom));
+	}
+	getValue() {
+		if (this.sourceOp.currentState.slowSetupStatus != true) return null;
+		let output = this.sourceOp.currentState.outputs[this.sourceOutputIdx];
+		return output.currentValue;
 	}
 }
 class MediaCreatorApp {
@@ -109,22 +114,31 @@ class MediaCreatorApp {
 		this.operators.forEach((v) => v.updateElementPos());
 		this.connections.forEach((v) => v.updateElement(this.viewport, this.backgroundSVG.getBoundingClientRect()));
 	}
+	/** @param {MediaOperatorInstance<?, ?>} operator */
+	getActualValuesForOperatorInputs(operator) {
+		if (operator.currentState.slowSetupStatus != true) return [null];
+		else return operator.currentState.inputTypes.map((v, i) => this.connections.find((w) => w.destOp == operator && w.destInputIdx == i)?.getValue() ?? null);
+	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?>} operator
 	 * @param {number} outputNo
 	 */
-	requestTask(operator, outputNo) {
-		console.log(operator, outputNo);
-		// For testing purposes only:
-		(async () => {
-			// @ts-ignore
-			let p = operator.getOutputValue([window.temp1], outputNo);
-			p.debug();
-			let resultValueHash = await p.promise;
-			(await operator.requestCompleteState()).outputs[outputNo].currentValue = resultValueHash;
-			operator.updateElementPreviewAndInputsAndOutputs();
-			operator.updateElementPos();
-		})();
+	async requestTaskUpdateOutputValue(operator, outputNo) {
+		// Get values and ensure there are no nulls
+		let values = this.getActualValuesForOperatorInputs(operator);
+		/** @type {MediaValueHash<?>[]} */
+		let validValues = [];
+		for (let value of values) {
+			if (value == null) throw new Error("can't update output value because not all inputs are available");
+			else validValues.push(value);
+		}
+		// Evaluate operator
+		let p = operator.getOutputValue(validValues, outputNo);
+		let resultValueHash = await p.promise;
+		// Save newly created value & update DOM
+		(await operator.requestCompleteState()).outputs[outputNo].currentValue = resultValueHash;
+		operator.updateElementPreviewAndInputsAndOutputs();
+		operator.updateElementPos();
 	}
 	// TOUCHES
 	/** @param {TrackedTouch} touch */
@@ -364,7 +378,7 @@ let mo_raw_image = {
 	defaultConfig: () => ({ file: new File([], "ERROR_MISSING_FILE.png") }),
 	slowSetup: async (config) => {
 		// get hash
-		let hash = BlobStore.hashBlob(config.file);
+		let hash = BlobStore.save(config.file);
 		// load image
 		let url = URL.createObjectURL(config.file);
 		let image = new Image();
@@ -396,7 +410,8 @@ let mo_raw_image = {
 	configEquals: (a, b) => a.fileHash == b.fileHash,
 	makePreviewElement: (config) => {
 		let e = document.createElement("div");
-		e.innerHTML = `<h4>Resize</h4><p>to ${config.imageType.width}x${config.imageType.height}</p>`;
+		e.innerHTML = `<h4>Image</h4><p></p>`;
+		e.children[1].textContent = config.file.name;
 		return e;
 	}
 }
@@ -435,22 +450,18 @@ let mo_resize = {
 let app = new MediaCreatorApp();
 app.addMouseEventListeners();
 
-let op = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_resize);
-op.currentState.config.inType.width = 854;
-op.currentState.config.inType.height = 480;
-op.currentState.config.width = 1920;
-op.currentState.config.height = 1080;
-app.addOperator(op);
+let op1 = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_raw_image);
+app.addOperator(op1);
 
-// let op2 = new MediaOperatorInstance(app, { x: 100, y: 500 }, mo_resize);
-// op2.currentState.config.inType.width = 1920;
-// op2.currentState.config.inType.height = 1080;
-// op2.currentState.config.width = 300;
-// op2.currentState.config.height = 1000;
-// app.addOperator(op2);
+let op2 = new MediaOperatorInstance(app, { x: 100, y: 500 }, mo_resize);
+op2.currentState.config.inType.width = 854;
+op2.currentState.config.inType.height = 480;
+op2.currentState.config.width = 300;
+op2.currentState.config.height = 1000;
+app.addOperator(op2);
 
-// let c = new Connection(op, 0, op2, 0);
-// app.addConnection(c);
+let c = new Connection(op1, 0, op2, 0);
+app.addConnection(c);
 
 (() => {
 	let e = document.createElement("input");
@@ -459,12 +470,11 @@ app.addOperator(op);
 	e.addEventListener("input", () => {
 		let file = e.files?.[0];
 		if (file == undefined) return console.error("missing file");
-		// attempt to parse as image
-		(async (blob) => {
-			let type = (await ImageMediaType.fromBlob(blob)).type;
-			let value = await MediaValueHash.createFromBlob(type, blob);
-			// @ts-ignore
-			window.temp1 = value;
-		})(file);
+		// set for op
+		op1.currentState = {
+			config: { file },
+			slowSetupStatus: false
+		};
+		op1.requestCompleteState();
 	});
 })();
