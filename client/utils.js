@@ -9,6 +9,9 @@ const avg = (items) => { return items.reduce((a, b) => a+b) / items.length; }
 /** @type {(a: Point, b: Point) => number} */
 function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
 
+/** @type {(n: number, min: number, max?: number, step?: number) => number} */
+function clamp(n, min, max = Infinity, step = 1) { return Number.isFinite(n) ? Math.min(Math.max(Math.round(n/step)*step, min), max) : min; }
+
 class Utils {
 	/**
 	 * @param {string} id
@@ -264,14 +267,30 @@ class Progress {
 	}
 }
 class CMCDialog {
-	/** @param {string} title */
-	constructor(title) {
+	/**
+	 * @param {string} title
+	 * @param {string} closeText
+	 * @param {string | null} saveText
+	 */
+	constructor(title, closeText, saveText) {
 		this.parentElement = document.createElement("dialog");
 		this.parentElement.setAttribute("closedby", "closerequest");
 		let header = this.parentElement.appendChild(document.createElement("header"));
-		header.setAttribute("style", "padding: 0.25em; display: flex; flex-direction: row;");
-		header.innerHTML = `<div style="flex-grow: 1; margin: 0.25em;"></div><button class="theme-btn">Cancel</button><button class="theme-btn theme-btn-accent">Save</button>`;
+		header.setAttribute("style", "padding: 0.25em; display: flex; flex-direction: row; background: #BBB;");
+		header.innerHTML = `<div style="flex-grow: 1; margin: 0.75em; font-weight: bold;"></div><button class="theme-btn">${closeText}</button><button class="theme-btn theme-btn-accent">${saveText}</button>`;
 		header.children[0].textContent = title;
-		this.element = this.parentElement.appendChild(document.createElement("section"));
+		header.children[1].addEventListener("click", () => this.close());
+		if (saveText == null) header.children[2].remove();
+		else header.children[2].addEventListener("click", () => (this.doSave(), this.close()));
+		this.content = this.parentElement.appendChild(document.createElement("section"));
+	}
+	show() {
+		document.body.appendChild(this.parentElement);
+		this.parentElement.showModal();
+	}
+	doSave() {}
+	close() {
+		this.parentElement.close();
+		this.parentElement.remove();
 	}
 }

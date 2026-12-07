@@ -102,7 +102,7 @@ class MediaValue {
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ defaultConfig: () => T, slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType<?>) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement }} MediaOperatorDefinition
+ * @typedef {{ defaultConfig: () => T, slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType<?>) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
  */
 /**
  * @template {Object} T Saved config type
@@ -307,5 +307,40 @@ class MediaOperatorInstance {
 		this.updateElementPreviewAndInputs();
 		this.updateElementOutputs();
 		this.app.updateViewport();
+	}
+}
+
+/**
+ * @template {Object} T Saved config type
+ * @template {Object} V Generated config type
+ */
+class OpEditDialog extends CMCDialog {
+	/**
+	 * @param {MediaOperatorInstance<T, V>} operator
+	 * @param {T & V} currentConfig
+	 */
+	constructor(operator, currentConfig) {
+		super(`Edit "${operator.element.mainContainer.querySelector("h4")?.innerText ?? operator.constructor.name}"`, "Close", "Save");
+		this.operator = operator;
+		this.currentConfig = currentConfig;
+		/** @type {() => T} */
+		this.getNewConfig = () => Object.assign({}, currentConfig);
+	}
+	doSave() {
+		this.operator.currentState.config = this.getNewConfig();
+		this.operator.app.onOperatorConfigUpdated(this.operator);
+		console.log(this.operator.currentState);
+	}
+	/**
+	 * @template {Object} T Saved config type
+	 * @template {Object} V Generated config type
+	 * @param {(element: HTMLElement, currentConfig: T & V) => (() => T)} buildFunc
+	 */
+	static createProvider(buildFunc) {
+		return (/** @type {MediaOperatorInstance<T, V>} */ operator, /** @type {T & V} */ currentConfig) => {
+			let dialog = new OpEditDialog(operator, currentConfig);
+			dialog.getNewConfig = buildFunc(dialog.content, currentConfig);
+			return dialog;
+		};
 	}
 }

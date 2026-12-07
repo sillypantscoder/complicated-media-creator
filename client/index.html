@@ -69,9 +69,29 @@ button.theme-btn {
 	border: none;
 	border-radius: 0.5em;
 	background: #EEE;
-	padding: 0.25em;
+	padding: 0.5em;
 	color: black;
-	text-box: trim-end cap alphabetic;
+	&:has( > svg) {
+		padding: 0.25em;
+		& > svg {
+			vertical-align: middle;
+		}
+	}
+	&.theme-btn-accent {
+		background: #22F;
+		color: white;
+	}
+}
+dialog {
+	font-size: 1.75vmax;
+	padding: 0;
+	border-radius: 1em;
+	&::backdrop {
+		background: #0007;
+	}
+	& section {
+		margin: 1em;
+	}
 }
 		</style>
 	</head>

@@ -469,8 +469,10 @@ class ClickOrMoveOperatorTouchMode extends TouchMode {
 	 * @param {number} previousY
 	 */
 	onEnd(previousX, previousY) {
-		if (this.movement < 5) {
-			console.log("click on operator!", this.operator);
+		if (this.movement < 5 && this.operator.currentState.slowSetupStatus == true) {
+			// Clicked on operator - open dialog
+			let dialog = this.operator.operator.dialog(this.operator, this.operator.currentState.fullConfig);
+			dialog.show();
 		}
 	}
 	toString() {
@@ -734,11 +736,17 @@ let mo_raw_image = {
 		e.innerHTML = `<h4>Image</h4><p></p>`;
 		e.children[1].textContent = config.file.name;
 		return e;
-	}
+	},
+	dialog: OpEditDialog.createProvider((element, currentConfig) => {
+		// Build content
+		element.appendChild(document.createElement("p")).innerText = "This operator cannot be edited... yet!";
+		// New config provider
+		return () => ({ file: currentConfig.file });
+	})
 }
 /** @type {MediaOperatorDefinition<{ r: number, g: number, b: number, a: number | null, width: number, height: number }, { outType: ImageMediaType }>} */
 let mo_blank_image = {
-	defaultConfig: () => ({ r: 0, g: 0, b: 0, a: null, width: 300, height: 300 }),
+	defaultConfig: () => ({ r: 0, g: 0, b: 0, a: null, width: 1920, height: 1080 }),
 	slowSetup: async (config) => {
 		let type = new ImageMediaType(config.a == null ? "RGB" : "RGBA", config.width, config.height);
 		return { outType: type };
@@ -767,11 +775,60 @@ let mo_blank_image = {
 		let e = document.createElement("div");
 		e.innerHTML = `<h4>Blank Image</h4><p>Color: ${Utils.colorRGBToHex(config)}</p>${config.a == null ? `` : `<p>Opacity: ${config.a} (${Math.round(100*config.a/255)}%)</p>`}<p>Size: ${config.width}x${config.height}</p>`;
 		return e;
-	}
+	},
+	dialog: OpEditDialog.createProvider((element, currentConfig) => {
+		// Build content
+		element.appendChild(document.createElement("h4")).innerText = "Image Color:";
+		let colorInput = element.appendChild(document.createElement("input"));
+			colorInput.setAttribute("type", "color");
+			colorInput.value = Utils.colorRGBToHex(currentConfig);
+		let t = element.appendChild(document.createElement("div"));
+			let transparencyCheckbox = t.appendChild(document.createElement("input"));
+				transparencyCheckbox.setAttribute("type", "checkbox");
+				transparencyCheckbox.checked = currentConfig.a != null;
+				// when checked or unchecked:
+				transparencyCheckbox.addEventListener("input", () => {
+					if (transparencyCheckbox.checked) {
+						transparencyValue.disabled = false;
+					} else {
+						transparencyValue.disabled = true;
+					}
+				});
+			t.appendChild(document.createTextNode(" Transparency: "));
+			let transparencyValue = t.appendChild(document.createElement("input"));
+				transparencyValue.setAttribute("type", "number");
+				transparencyValue.setAttribute("min", "0");
+				transparencyValue.setAttribute("max", "255");
+				transparencyValue.setAttribute("step", "1");
+				transparencyValue.valueAsNumber = currentConfig.a ?? 255;
+				if (currentConfig.a == null) transparencyValue.disabled = true;
+		element.appendChild(document.createElement("h4")).innerText = "Output Size:";
+		let w = element.appendChild(document.createElement("div"));
+			w.appendChild(document.createTextNode("Width: "));
+			let widthInput = w.appendChild(document.createElement("input"));
+				widthInput.setAttribute("type", "number");
+				widthInput.setAttribute("min", "1");
+				widthInput.setAttribute("step", "1");
+				widthInput.valueAsNumber = currentConfig.width;
+		let h = element.appendChild(document.createElement("div"));
+			h.appendChild(document.createTextNode("Height: "));
+			let heightInput = h.appendChild(document.createElement("input"));
+				heightInput.setAttribute("type", "number");
+				heightInput.setAttribute("min", "1");
+				heightInput.setAttribute("step", "1");
+				heightInput.valueAsNumber = currentConfig.height;
+		// New config provider
+		return () => ({
+			...Utils.colorHexToRGB(colorInput.value),
+			a: transparencyCheckbox.checked ? clamp(transparencyValue.valueAsNumber, 0, 255) : null,
+			width: clamp(widthInput.valueAsNumber, 1),
+			height: clamp(heightInput.valueAsNumber, 1)
+		});
+	})
 }
 /** @type {MediaOperatorDefinition<{ inType: ImageMediaType, width: number, height: number }, {}>} */
 let mo_resize = {
-	defaultConfig: () => ({ inType: new ImageMediaType("RGBA", 500, 500), width: 500, height: 500 }),
+	defaultConfig: () => ({ inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 }),
 	slowSetup: async (config) => ({}),
 	getInputs: (config) => [config.inType],
 	getOutputs: (config) => [
@@ -797,7 +854,31 @@ let mo_resize = {
 		let e = document.createElement("div");
 		e.innerHTML = `<h4>Resize</h4><p>to ${config.width}x${config.height}</p>`;
 		return e;
-	}
+	},
+	dialog: OpEditDialog.createProvider((element, currentConfig) => {
+		// Build content
+		element.appendChild(document.createElement("h4")).innerText = "New Size:";
+		let w = element.appendChild(document.createElement("div"));
+			w.appendChild(document.createTextNode("Width: "));
+			let widthInput = w.appendChild(document.createElement("input"));
+				widthInput.setAttribute("type", "number");
+				widthInput.setAttribute("min", "1");
+				widthInput.setAttribute("step", "1");
+				widthInput.valueAsNumber = currentConfig.width;
+		let h = element.appendChild(document.createElement("div"));
+			h.appendChild(document.createTextNode("Height: "));
+			let heightInput = h.appendChild(document.createElement("input"));
+				heightInput.setAttribute("type", "number");
+				heightInput.setAttribute("min", "1");
+				heightInput.setAttribute("step", "1");
+				heightInput.valueAsNumber = currentConfig.height;
+		// New config provider
+		return () => ({
+			inType: currentConfig.inType,
+			width: clamp(widthInput.valueAsNumber, 1),
+			height: clamp(heightInput.valueAsNumber, 1)
+		});
+	})
 }
 
 // main script (TEST!)
