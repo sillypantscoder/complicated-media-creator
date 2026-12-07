@@ -73,6 +73,17 @@ class Connection {
 		let destPos = { x: destPosRect.left+(destPosRect.width/2), y: destPosRect.top };
 		this.element.setAttribute("d", Connection.getPath(containerRect, viewport.zoom, sourcePos, destPos));
 		this.element.setAttribute("stroke-width", String(3 * viewport.zoom));
+		if (this.checkValid()) {
+			if (this.element.getAttribute("stroke")=="red") this.element.setAttribute("stroke", "white");
+		} else {
+			if (this.element.getAttribute("stroke")=="white") this.element.setAttribute("stroke", "red");
+		}
+	}
+	checkValid() {
+		if (this.sourceOp.currentState.slowSetupStatus != true || this.destOp.currentState.slowSetupStatus != true) return false;
+		let srcType = this.sourceOp.currentState.outputs[this.sourceOutputIdx].type;
+		let destType = this.destOp.currentState.inputTypes[this.destInputIdx];
+		return srcType.equals(destType);
 	}
 	getValue() {
 		if (this.sourceOp.currentState.slowSetupStatus != true) return null;
@@ -205,7 +216,7 @@ class MediaCreatorApp {
 	/** @param {MediaOperatorInstance<?, ?>} operator */
 	getActualValuesForOperatorInputs(operator) {
 		if (operator.currentState.slowSetupStatus != true) return [null];
-		else return operator.currentState.inputTypes.map((v, i) => this.connections.find((w) => w.destOp == operator && w.destInputIdx == i)?.getValue() ?? null);
+		else return operator.currentState.inputTypes.map((v, i) => this.connections.find((w) => w.destOp == operator && w.destInputIdx == i && w.checkValid())?.getValue() ?? null);
 	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?>} operator
@@ -725,6 +736,39 @@ let mo_raw_image = {
 		return e;
 	}
 }
+/** @type {MediaOperatorDefinition<{ r: number, g: number, b: number, a: number | null, width: number, height: number }, { outType: ImageMediaType }>} */
+let mo_blank_image = {
+	defaultConfig: () => ({ r: 0, g: 0, b: 0, a: null, width: 300, height: 300 }),
+	slowSetup: async (config) => {
+		let type = new ImageMediaType(config.a == null ? "RGB" : "RGBA", config.width, config.height);
+		return { outType: type };
+	},
+	getInputs: (config) => [],
+	getOutputs: (config) => [
+		/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+			type: config.outType,
+			id: `${config.outType.mode} ${config.outType.width} ${config.outType.height}`,
+			exec: (inputs) => {
+				// generate image
+				let newCanvas = new OffscreenCanvas(config.width, config.height);
+				let ctx = newCanvas.getContext('2d');
+				if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+				ctx.fillStyle = `rgb(${config.r} ${config.g} ${config.b} / ${100 * (config.a ?? 255) / 255}%)`;
+				ctx.fillRect(0, 0, config.width, config.height);
+				// finish
+				let outputValue = new MediaValue(config.outType, newCanvas);
+				return Progress.instant(outputValue);
+			}
+		})
+	],
+	tryAdapt: (config, setupResult, input, newType) => ({ config, setupResult }),
+	configEquals: (a, b) => a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a && a.width == b.width && a.height == b.height,
+	makePreviewElement: (config) => {
+		let e = document.createElement("div");
+		e.innerHTML = `<h4>Blank Image</h4><p>Color: ${Utils.colorRGBToHex(config)}</p>${config.a == null ? `` : `<p>Opacity: ${config.a} (${Math.round(100*config.a/255)}%)</p>`}<p>Size: ${config.width}x${config.height}</p>`;
+		return e;
+	}
+}
 /** @type {MediaOperatorDefinition<{ inType: ImageMediaType, width: number, height: number }, {}>} */
 let mo_resize = {
 	defaultConfig: () => ({ inType: new ImageMediaType("RGBA", 500, 500), width: 500, height: 500 }),
@@ -765,6 +809,8 @@ app.addMouseEventListeners();
 
 let op1 = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_raw_image);
 app.addOperator(op1);
+
+app.addOperator(new MediaOperatorInstance(app, { x: 500, y: -100 }, mo_blank_image));
 
 {
 	let op2 = new MediaOperatorInstance(app, { x: 100, y: 500 }, mo_resize);

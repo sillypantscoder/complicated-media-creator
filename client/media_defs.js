@@ -167,7 +167,7 @@ class MediaOperatorInstance {
 			// make element for this input
 			let a = input.getAppearance();
 			let e = this.element.inputContainer.appendChild(document.createElement("div"));
-			e.setAttribute("style", `border-top-left-radius: 0.5em; border-top-right-radius: 0.5em; background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;`);
+			e.setAttribute("style", `border-top-left-radius: 0.5em; border-top-right-radius: 0.5em; background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em; text-align: center;`);
 			e.textContent = a.text;
 		}
 	}
@@ -185,16 +185,34 @@ class MediaOperatorInstance {
 			// make element for this output
 			let a = output.type.getAppearance();
 			let e = this.element.outputContainer.appendChild(document.createElement("div"));
-			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.5em; display: flex; flex-direction: row; justify-content: space-evenly;"><button class="theme-btn">R</button><button class="theme-btn">X</button><canvas width="1" height="1" style="height: 1em; width: auto;"></canvas><button class="theme-btn">E</button></div>`;
+			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em; text-align: center;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.25em; display: flex; flex-direction: row; justify-content: space-evenly; align-items: center;"><button class="theme-btn"></button><canvas width="1" height="1" style="margin: 0.25em; height: 1.5em; width: auto;"></canvas><span><button class="theme-btn" style="display: block; margin-top: 0.125em; margin-bottom: 0; padding: 0.125em; width: 1em; height: 1em; line-height: 0;"><svg viewBox="0 0 10 10"><path d="M 1 2 L 2 1 L 5 4 L 8 1 L 9 2 L 6 5 L 9 8 L 8 9 L 5 6 L 2 9 L 1 8 L 4 5 Z" /></svg></button><button class="theme-btn" style="margin-bottom: 0.125em; padding: 0.125em; width: 1em; height: 1em; line-height: 0;"><svg viewBox="0 0 10 10"><path d="M 1 4 L 1 1 L 4 1 L 4 2 L 2 2 L 2 4 Z M 6 1 L 9 1 L 9 4 L 8 4 L 8 2 L 6 2 Z M 9 6 L 9 9 L 6 9 L 6 8 L 8 8 L 8 6 Z M 4 9 L 1 9 L 1 6 L 2 6 L 2 8 L 4 8 Z" /></svg></button></span></div>`;
 			e.children[0].textContent = a.text;
 			// recalc button
+			{
+				let recalcButtonBackground = canGenerateOutputs ? (output.needsUpdate ? "#BBF" : "#EEE") : "#AAA";
+				let recalcButtonAccent = canGenerateOutputs ? (output.needsUpdate ? "#22F" : "#004") : "#999";
+				let barID = String(Math.random()).substring(2);
+				e.children[1].children[0].setAttribute("style", `background: ${recalcButtonBackground};`);
+				e.children[1].children[0].innerHTML = `<svg style="width: 1.5em;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="${recalcButtonAccent}" /><g><rect x="8.5" y="1" width="3" height="18" fill="${recalcButtonAccent}" id="bar${barID}" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(45deg);" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(90deg);" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(135deg);" /></g><path d="M 8 6 L 8 14 L 13 10 Z" fill="${recalcButtonBackground}" /></svg>`
+			}
 			if (canGenerateOutputs) e.children[1].children[0].addEventListener("click", () => this.app.requestTaskUpdateOutputValue(this, idx));
 			else e.children[1].children[0].setAttribute("disabled", "true");
 			// output
 			let outputValue = output.currentValue;
 			if (outputValue != null) {
+				// display
+				let previewImg = e.children[1].children[1];
+				outputValue.getParsedValue().then((v) => {
+					if (previewImg instanceof HTMLCanvasElement) {
+						v.type.drawPreviewImage(v.value, previewImg);
+					}
+					// open popup button
+					previewImg.nextElementSibling?.lastChild?.addEventListener("click", () => {
+						console.log("todo: display MediaValue in popup", v);
+					});
+				});
 				// x button
-				e.children[1].children[1].addEventListener("click", () => {
+				e.children[1].children[2].children[0].addEventListener("click", () => {
 					if (this.currentState.slowSetupStatus == true) {
 						// Remove output value
 						output.currentValue = null;
@@ -202,17 +220,6 @@ class MediaOperatorInstance {
 						// Update
 						this.app.onOutputValueUpdated(this, idx);
 					}
-				});
-				// display
-				let previewImg = e.children[1].children[2];
-				outputValue.getParsedValue().then((v) => {
-					if (previewImg instanceof HTMLCanvasElement) {
-						v.type.drawPreviewImage(v.value, previewImg);
-					}
-					// open popup button
-					previewImg.nextElementSibling?.addEventListener("click", () => {
-						console.log("todo: display MediaValue in popup", v);
-					});
 				});
 				// needs update icon
 				if (output.needsUpdate) {
@@ -223,7 +230,6 @@ class MediaOperatorInstance {
 					e.children[1].children[0].insertAdjacentElement("afterend", icon);
 				}
 			} else {
-				e.children[1].children[1].remove();
 				e.children[1].children[1].remove();
 				e.children[1].children[1].remove();
 			}
