@@ -1,0 +1,281 @@
+/** @extends {MediaType<OffscreenCanvas>} */
+class ImageMediaType extends MediaType {
+	/**
+	 * @param {"RGB" | "RGBA" | "L"} mode
+	 * @param {number} width
+	 * @param {number} height
+	 */
+	constructor(mode, width, height) {
+		super();
+		this.mode = mode;
+		this.width = width;
+		this.height = height;
+	}
+	/** @param {Blob} blob */
+	async parse(blob, adjustSize = false) {
+		let url = URL.createObjectURL(blob);
+		let image = new Image();
+		image.src = url;
+		await new Promise((resolve) => image.addEventListener("load", resolve, { once: true }));
+		URL.revokeObjectURL(url);
+		// adjust size of this type
+		if (adjustSize) {
+			this.width = image.naturalWidth;
+			this.height = image.naturalHeight;
+		}
+		// draw to canvas
+		let canvas = new OffscreenCanvas(this.width, this.height);
+		let ctx = canvas.getContext('2d');
+		if (ctx != null) ctx.drawImage(image, 0, 0);
+		return canvas;
+	}
+	/** @param {OffscreenCanvas} value */
+	async save(value) {
+		let d = Date.now()
+		return value.convertToBlob({ type: "image/png" }).then((v) => (console.warn("encoding PNG took", Date.now()-d, "ms"), v));
+	}
+	/**
+	 * @param {OffscreenCanvas} value
+	 * @param {HTMLCanvasElement} canvas
+	 */
+	async drawPreviewImage(value, canvas) {
+		canvas.width = value.width;
+		canvas.height = value.height;
+		let ctx = canvas.getContext('2d');
+		if (ctx == null) throw new Error("missing context");
+		ctx.drawImage(value, 0, 0);
+	}
+	getAppearance() {
+		return {
+			color: "#FF0",
+			whiteText: false,
+			text: `${this.mode} ${this.width}x${this.height}`
+		};
+	}
+	/** @param {MediaType<?>} other */
+	equals(other) {
+		if (other instanceof ImageMediaType) {
+			if (this.mode != other.mode) return false;
+			if (this.width != other.width) return false;
+			if (this.height != other.height) return false;
+			return true;
+		} else return false;
+	}
+}
+
+(() => {
+	/** @type {MediaOperatorDefinition<{ file: File }, { type: ImageMediaType, hash: string }>} */
+	let mo_raw_image = {
+		slowSetup: async (config) => {
+			// Attempt to load this file
+			let type = new ImageMediaType("RGBA", 1, 1);
+			let parsed = await type.parse(config.file, true);
+			// Save and hash
+			let hashedValue = await new MediaValue(type, parsed).saveAndHash();
+			return { type, hash: hashedValue.valueHash };
+		},
+		getInputs: (config) => [],
+		getOutputs: (config) => [
+			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+				type: config.type,
+				id: config.hash,
+				exec: (inputs) => {
+					// start progress
+					let p = new Progress();
+					(async () => {
+						// dereference config hash
+						let hashObj = new MediaValueHash(config.type, config.hash);
+						return await hashObj.getParsedValue();
+					})().then((v) => p.setResult(v));
+					return p;
+				}
+			})
+		],
+		tryAdapt: (config, setupResult, input, newType) => ({ config, setupResult }),
+		configEquals: (a, b) => a.hash == b.hash,
+		makePreviewElement: (config) => {
+			let e = document.createElement("div");
+			e.innerHTML = `<h4>Image</h4><p></p>`;
+			e.children[1].textContent = config.file.name;
+			return e;
+		},
+		dialog: OpEditDialog.createProvider((element, currentConfig) => {
+			// Build content
+			element.appendChild(document.createElement("p")).innerText = "This operator cannot be edited... yet!";
+			// New config provider
+			return () => ({ file: currentConfig.file });
+		})
+	};
+	window.addEventListener("dragover", (e) => e.preventDefault());
+	window.addEventListener("drop", (e) => (e.preventDefault(), [...e.dataTransfer?.files ?? []]).filter((f) => ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)).forEach((f) => {
+		// attempt to parse each image and add it to the scene
+		let operator = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_raw_image, {
+			file: f
+		});
+		app.addOperator(operator);
+	}));
+	/** @type {MediaOperatorDefinition<{ r: number, g: number, b: number, a: number | null, width: number, height: number }, { outType: ImageMediaType }>} */
+	let mo_blank_image = {
+		slowSetup: async (config) => {
+			let type = new ImageMediaType(config.a == null ? "RGB" : "RGBA", config.width, config.height);
+			return { outType: type };
+		},
+		getInputs: (config) => [],
+		getOutputs: (config) => [
+			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+				type: config.outType,
+				id: `${config.outType.mode} ${config.outType.width} ${config.outType.height}`,
+				exec: (inputs) => {
+					// generate image
+					let newCanvas = new OffscreenCanvas(config.width, config.height);
+					let ctx = newCanvas.getContext('2d');
+					if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+					ctx.fillStyle = `rgb(${config.r} ${config.g} ${config.b} / ${100 * (config.a ?? 255) / 255}%)`;
+					ctx.fillRect(0, 0, config.width, config.height);
+					// finish
+					let outputValue = new MediaValue(config.outType, newCanvas);
+					return Progress.instant(outputValue);
+				}
+			})
+		],
+		tryAdapt: (config, setupResult, input, newType) => ({ config, setupResult }),
+		configEquals: (a, b) => a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a && a.width == b.width && a.height == b.height,
+		makePreviewElement: (config) => {
+			let e = document.createElement("div");
+			e.innerHTML = `<h4>Blank Image</h4><p>Color: ${Utils.colorRGBToHex(config)}</p>${config.a == null ? `` : `<p>Opacity: ${config.a} (${Math.round(100*config.a/255)}%)</p>`}<p>Size: ${config.width}x${config.height}</p>`;
+			return e;
+		},
+		dialog: OpEditDialog.createProvider((element, currentConfig) => {
+			// Build content
+			element.appendChild(document.createElement("h4")).innerText = "Image Color:";
+			let colorInput = element.appendChild(document.createElement("input"));
+				colorInput.setAttribute("type", "color");
+				colorInput.value = Utils.colorRGBToHex(currentConfig);
+			let t = element.appendChild(document.createElement("div"));
+				let transparencyCheckbox = t.appendChild(document.createElement("input"));
+					transparencyCheckbox.setAttribute("type", "checkbox");
+					transparencyCheckbox.checked = currentConfig.a != null;
+					// when checked or unchecked:
+					transparencyCheckbox.addEventListener("input", () => {
+						if (transparencyCheckbox.checked) {
+							transparencyValue.disabled = false;
+						} else {
+							transparencyValue.disabled = true;
+						}
+					});
+				t.appendChild(document.createTextNode(" Transparency: "));
+				let transparencyValue = t.appendChild(document.createElement("input"));
+					transparencyValue.setAttribute("type", "number");
+					transparencyValue.setAttribute("min", "0");
+					transparencyValue.setAttribute("max", "255");
+					transparencyValue.setAttribute("step", "1");
+					transparencyValue.valueAsNumber = currentConfig.a ?? 255;
+					if (currentConfig.a == null) transparencyValue.disabled = true;
+			element.appendChild(document.createElement("h4")).innerText = "Output Size:";
+			let w = element.appendChild(document.createElement("div"));
+				w.appendChild(document.createTextNode("Width: "));
+				let widthInput = w.appendChild(document.createElement("input"));
+					widthInput.setAttribute("type", "number");
+					widthInput.setAttribute("min", "1");
+					widthInput.setAttribute("step", "1");
+					widthInput.valueAsNumber = currentConfig.width;
+			let h = element.appendChild(document.createElement("div"));
+				h.appendChild(document.createTextNode("Height: "));
+				let heightInput = h.appendChild(document.createElement("input"));
+					heightInput.setAttribute("type", "number");
+					heightInput.setAttribute("min", "1");
+					heightInput.setAttribute("step", "1");
+					heightInput.valueAsNumber = currentConfig.height;
+			// New config provider
+			return () => ({
+				...Utils.colorHexToRGB(colorInput.value),
+				a: transparencyCheckbox.checked ? clamp(transparencyValue.valueAsNumber, 0, 255) : null,
+				width: clamp(widthInput.valueAsNumber, 1),
+				height: clamp(heightInput.valueAsNumber, 1)
+			});
+		})
+	}
+	app.registerPaletteItem({
+		config: { r: 0, g: 0, b: 0, a: null, width: 1920, height: 1080 },
+		rawSetupResult: { outType: new ImageMediaType("RGB", 1920, 1080) },
+		operator: mo_blank_image
+	});
+	/** @type {MediaOperatorDefinition<{ inType: ImageMediaType, width: number, height: number }, {}>} */
+	let mo_resize = {
+		slowSetup: async (config) => ({}),
+		getInputs: (config) => [config.inType],
+		getOutputs: (config) => [
+			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+				type: new ImageMediaType(config.inType.mode, config.width, config.height),
+				id: `${config.inType.mode} ${config.inType.width} ${config.inType.height} -> ${config.width} ${config.height}`,
+				exec: (inputs) => {
+					let inputCanvas = inputs[0].cast(config.inType)
+					// resize the image
+					let newCanvas = new OffscreenCanvas(config.width, config.height);
+					let ctx = newCanvas.getContext('2d');
+					if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+					ctx.drawImage(inputCanvas.value, 0, 0, config.width, config.height);
+					// finish
+					let outputValue = new MediaValue(new ImageMediaType(config.inType.mode, config.width, config.height), newCanvas);
+					return Progress.instant(outputValue);
+				}
+			})
+		],
+		tryAdapt: (config, setupResult, input, newType) => newType instanceof ImageMediaType ? { config: { inType: newType, width: config.width, height: config.height }, setupResult } : { config, setupResult },
+		configEquals: (a, b) => a.inType.equals(b.inType) && a.width == b.width && a.height == b.height,
+		makePreviewElement: (config) => {
+			let e = document.createElement("div");
+			e.innerHTML = `<h4>Resize</h4><p>to ${config.width}x${config.height}</p>`;
+			return e;
+		},
+		dialog: OpEditDialog.createProvider((element, currentConfig) => {
+			// Build content
+			element.appendChild(document.createElement("h4")).innerText = "New Size:";
+			let w = element.appendChild(document.createElement("div"));
+				w.appendChild(document.createTextNode("Width: "));
+				let widthInput = w.appendChild(document.createElement("input"));
+					widthInput.setAttribute("type", "number");
+					widthInput.setAttribute("min", "1");
+					widthInput.setAttribute("step", "1");
+					widthInput.valueAsNumber = currentConfig.width;
+			let h = element.appendChild(document.createElement("div"));
+				h.appendChild(document.createTextNode("Height: "));
+				let heightInput = h.appendChild(document.createElement("input"));
+					heightInput.setAttribute("type", "number");
+					heightInput.setAttribute("min", "1");
+					heightInput.setAttribute("step", "1");
+					heightInput.valueAsNumber = currentConfig.height;
+			// New config provider
+			return () => ({
+				inType: currentConfig.inType,
+				width: clamp(widthInput.valueAsNumber, 1),
+				height: clamp(heightInput.valueAsNumber, 1)
+			});
+		})
+	}
+	app.registerPaletteItem({
+		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
+		rawSetupResult: {},
+		operator: mo_resize
+	});
+	app.registerPaletteItem({
+		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
+		rawSetupResult: {},
+		operator: mo_resize
+	});
+	app.registerPaletteItem({
+		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
+		rawSetupResult: {},
+		operator: mo_resize
+	});
+	app.registerPaletteItem({
+		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
+		rawSetupResult: {},
+		operator: mo_resize
+	});
+	app.registerPaletteItem({
+		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
+		rawSetupResult: {},
+		operator: mo_resize
+	});
+})();

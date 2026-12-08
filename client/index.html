@@ -16,18 +16,27 @@ body {
 }
 #mainContainerParent {
 	flex-grow: 1;
+	overflow: hidden;
 	display: flex;
 	flex-direction: row;
 	user-select: none;
 }
 aside {
-	flex-grow: 1;
+	width: 20%;
 	background: #333;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	overflow-y: auto;
+	z-index: 1;
+	& > div.operator {
+		position: relative;
+		margin: 1em 0;
+	}
 }
 main {
 	flex-grow: 5;
 	background: #222;
-	overflow: hidden;
 	position: relative;
 	& > svg {
 		position: absolute;
@@ -36,27 +45,27 @@ main {
 		width: 100%;
 		height: 100%;
 	}
-	& > div.operator {
-		position: absolute;
-		contain: content;
-		width: max-content;
-		transform-origin: top left;
-		/* position sections vertically */
+}
+div.operator {
+	position: absolute;
+	contain: content;
+	width: max-content;
+	transform-origin: top left;
+	/* position sections vertically */
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	& > .inputContainer, & > .outputContainer {
 		display: flex;
-		flex-direction: column;
-		align-items: stretch;
-		& > .inputContainer, & > .outputContainer {
-			display: flex;
-			flex-direction: row;
-			justify-content: center;
-			padding: 0 0.75em;
-		}
-		& > .mainContainer {
-			background: black;
-			border: 0.75em double white;
-			padding: 1em;
-			text-align: center;
-		}
+		flex-direction: row;
+		justify-content: center;
+		padding: 0 0.75em;
+	}
+	& > .mainContainer {
+		background: black;
+		border: 0.75em double white;
+		padding: 1em;
+		text-align: center;
 	}
 }
 h4, p {
@@ -97,12 +106,13 @@ dialog {
 	</head>
 	<body>
 		<div id="mainContainerParent">
-			<aside>Aside</aside>
+			<aside id="palette"></aside>
 			<main id="mainContainer"><svg id="canvasBackgroundSVG"></svg></main>
 		</div>
 		<footer>Footer content goes here</footer>
 		<script src="utils.js"></script>
 		<script src="media_defs.js"></script>
 		<script src="main.js"></script>
+		<script src="module_images.js"></script>
 	</body>
 </html>

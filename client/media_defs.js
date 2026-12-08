@@ -102,7 +102,7 @@ class MediaValue {
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ defaultConfig: () => T, slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType<?>) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
+ * @typedef {{ slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType<?>) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
  */
 /**
  * @template {Object} T Saved config type
@@ -120,14 +120,15 @@ class MediaOperatorInstance {
 	 * @param {MediaCreatorApp} app
 	 * @param {{ x: number, y: number }} pos
 	 * @param {MediaOperatorDefinition<T, V>} operator
+	 * @param {T} initialConfig
 	 */
-	constructor(app, pos, operator) {
+	constructor(app, pos, operator, initialConfig) {
 		this.app = app;
 		this.pos = pos;
 		this.operator = operator;
 		/** @type {{ config: T, slowSetupStatus: false | Promise<CompleteMOIState<T, V>> } | CompleteMOIState<T, V>} */
 		this.currentState = {
-			config: operator.defaultConfig(),
+			config: initialConfig,
 			slowSetupStatus: false
 		};
 		this.element = MediaOperatorInstance.createElement();
@@ -234,6 +235,25 @@ class MediaOperatorInstance {
 				e.children[1].children[1].remove();
 			}
 		}
+	}
+	/** @param {V} rawSetupResult */
+	createPalettePreviewElement(rawSetupResult) {
+		let fullConfig = Object.assign({}, this.currentState.config, rawSetupResult);
+		this.currentState = {
+			config: this.currentState.config,
+			slowSetupStatus: true,
+			rawSetupResult,
+			fullConfig,
+			inputTypes: this.operator.getInputs(fullConfig),
+			outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
+		}
+		this.updateElementPreviewAndInputs();
+		this.updateElementOutputs();
+		[...this.element.outputContainer.children].forEach((v) => {
+			v.children[0].setAttribute("style", v.children[0].getAttribute("style") + ` border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em;`);
+			v.children[1].remove();
+		});
+		return this.element.parent;
 	}
 	/** @returns {Promise<CompleteMOIState<T, V>>} */
 	requestCompleteState() {
