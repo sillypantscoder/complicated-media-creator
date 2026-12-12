@@ -91,6 +91,10 @@ class Connection {
 		if (output.needsUpdate) return null;
 		return output.currentValue;
 	}
+	/** @param {MediaOperatorInstance<?, ?>[]} opList */
+	save(opList) {
+		return { s: opList.indexOf(this.sourceOp), si: this.sourceOutputIdx, d: opList.indexOf(this.destOp), di: this.destInputIdx };
+	}
 }
 class MediaCreatorApp {
 	constructor() {
@@ -103,6 +107,8 @@ class MediaCreatorApp {
 		})();
 		/** @type {{ config: ?, rawSetupResult: ?, operator: MediaOperatorDefinition<?, ?> }[]} */
 		this.all_palette_items = [];
+		/** @type {OperatorSerializer<?, ?>[]} */
+		this.operator_serializers = [];
 		// Project:
 		/** @type {MediaOperatorInstance<?, ?>[]} */
 		this.operators = [];
@@ -154,7 +160,7 @@ class MediaCreatorApp {
 	 * @template {Object} V
 	 * @param {{ config: T, rawSetupResult: V, operator: MediaOperatorDefinition<T, V> }} provider
 	 */
-	registerPaletteItem(provider) {
+	addPaletteItem(provider) {
 		this.all_palette_items.push(provider);
 		// add to palette
 		let element = new MediaOperatorInstance(this, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement(provider.rawSetupResult);
@@ -362,6 +368,41 @@ class MediaCreatorApp {
 		mainContainer.addEventListener("touchmove", anyTouchEventHandler, true);
 		mainContainer.addEventListener("touchcancel", anyTouchEventHandler, true);
 		mainContainer.addEventListener("touchend", anyTouchEventHandler, true);
+	}
+	// SAVING/LOADING
+	/**
+	 * @template {Object} T
+	 * @template {Object} V
+	 * @param {string} id
+	 * @param {MediaOperatorDefinition<T, V>} operator
+	 * @param {(config: T) => JSONValue} serializeConfig
+	 * @param {(data: JSONValue) => T} deserializeConfig
+	 */
+	registerSerializer(id, operator, serializeConfig, deserializeConfig) {
+		this.operator_serializers.push({ id, operator, serializeConfig, deserializeConfig });
+	}
+	/** @returns {JSONValue} */
+	save() {
+		return {
+			operators: this.operators.map((v) => v.save()),
+			connections: this.connections.map((v) => v.save(this.operators))
+		}
+	}
+	/** @param {JSONValue} data */
+	load(data) {
+		let loaded = Utils.obj(data, ["operators", "connections"])
+		let operators = (loaded.operators instanceof Array) ? loaded.operators.map((v) => MediaOperatorInstance.load(this, v)) : die("Operators must be array");
+		let connections = (loaded.connections instanceof Array) ? loaded.connections.map(Utils.bindObj(["s", "si", "d", "di"], (v) => new Connection(
+			operators[typeof v.s == "number" ? v.s : die("connection parameter must be numeric")],
+			typeof v.si == "number" ? v.si : die("connection parameter must be numeric"),
+			operators[typeof v.d == "number" ? v.d : die("connection parameter must be numeric")],
+			typeof v.di == "number" ? v.di : die("connection parameter must be numeric")
+		))) : die("Connections must be array");
+		// load validated data
+		for (let c of [...this.connections]) this.removeConnection(c);
+		for (let o of [...this.operators]) this.removeOperator(o);
+		for (let o of operators) this.addOperator(o);
+		for (let c of connections) this.addConnection(c);
 	}
 }
 class TrackedTouch {
@@ -606,7 +647,7 @@ class DrawConnectionFromOutputTouchMode extends TouchMode {
 			targetObj.operator.tryAdapt(null, this.operator.currentState.outputs[this.outputIdx].type);
 			// check again for correctly typed inputs
 			for (let i = 0; i < targetObj.operator.currentState.inputTypes.length; i++) {
-				let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, i, false);
+				let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, i, true);
 				if (worked) break;
 			}
 		}

@@ -2,6 +2,11 @@
  * @typedef {{ x: number, y: number }} Point
  * @typedef {{ x: number, y: number, w: number, h: number }} Rect
  */
+/**
+ * @typedef {JSONValue[]} JSONArrayValue
+ * @typedef {{ [k: string]: JSONValue }} JSONObjectValue
+ * @typedef {string | number | boolean | null | JSONObjectValue | JSONArrayValue} JSONValue
+ */
 
 /** @type {(items: number[]) => number} */
 const avg = (items) => { return items.reduce((a, b) => a+b) / items.length; }
@@ -9,8 +14,14 @@ const avg = (items) => { return items.reduce((a, b) => a+b) / items.length; }
 /** @type {(a: Point, b: Point) => number} */
 function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
 
-/** @type {(n: number, min: number, max?: number, step?: number) => number} */
-function clamp(n, min, max = Infinity, step = 1) { return Number.isFinite(n) ? Math.min(Math.max(Math.round(n/step)*step, min), max) : min; }
+/** @type {(n: JSONValue, min: number, max?: number, step?: number) => number} */
+function clamp(n, min, max = Infinity, step = 1) {
+	if (typeof n != "number") throw new Error("expected number, got " + JSON.stringify(n));
+	return Number.isFinite(n) ? Math.min(Math.max(Math.round(n/step)*step, min), max) : min;
+}
+
+/** @type {(message: string) => never} */
+function die(message) { throw new Error(message); }
 
 class Utils {
 	/**
@@ -56,6 +67,35 @@ class Utils {
 		var exponent = Math.floor(Math.log2(Math.abs(num)));
 		var shift = Math.pow(2, bits - 1 - exponent);
 		return Math.round(num * shift) / shift;
+	}
+	/**
+	 * @template {string} T
+	 * @param {JSONValue} jsonData
+	 * @param {T[]} keys
+	 * @returns {Record<T, JSONValue>}
+	 */
+	static obj(jsonData, keys) {
+		/** @type {Record<T, JSONValue>} */
+		// @ts-ignore
+		let obj = {};
+		if (typeof jsonData !== "object" || jsonData === null || jsonData instanceof Array) {
+			throw new Error("Expected object but got " + JSON.stringify(jsonData));
+		}
+		for (let key of keys) {
+			if (!(key in jsonData)) throw new Error(`Missing key ${JSON.stringify(key)}`);
+			obj[key] = jsonData[key];
+		}
+		return obj;
+	}
+	/**
+	 * @template {string} T
+	 * @template V
+	 * @param {T[]} keys
+	 * @param {(data: Record<T, JSONValue>) => V} func
+	 * @returns {(data: JSONValue) => V}
+	 */
+	static bindObj(keys, func) {
+		return (data) => func(this.obj(data, keys));
 	}
 	/**
 	 * Uses canvas.measureText to compute and return the width of the given text of given font in pixels.

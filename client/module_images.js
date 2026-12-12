@@ -78,7 +78,6 @@ class ImageMediaType extends MediaType {
 		getOutputs: (config) => [
 			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
 				type: config.type,
-				id: config.hash,
 				exec: (inputs) => {
 					// start progress
 					let p = new Progress();
@@ -114,6 +113,11 @@ class ImageMediaType extends MediaType {
 		});
 		app.addOperator(operator);
 	}));
+	app.registerSerializer(
+		"raw_image", mo_raw_image,
+		(c) => c.file.name,
+		(d) => { throw new Error(String(d)); }
+	);
 	/** @type {MediaOperatorDefinition<{ r: number, g: number, b: number, a: number | null, width: number, height: number }, { outType: ImageMediaType }>} */
 	let mo_blank_image = {
 		slowSetup: async (config) => {
@@ -124,7 +128,6 @@ class ImageMediaType extends MediaType {
 		getOutputs: (config) => [
 			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
 				type: config.outType,
-				id: `${config.outType.mode} ${config.outType.width} ${config.outType.height}`,
 				exec: (inputs) => {
 					// generate image
 					let newCanvas = new OffscreenCanvas(config.width, config.height);
@@ -195,11 +198,23 @@ class ImageMediaType extends MediaType {
 			});
 		})
 	}
-	app.registerPaletteItem({
+	app.addPaletteItem({
 		config: { r: 0, g: 0, b: 0, a: null, width: 1920, height: 1080 },
 		rawSetupResult: { outType: new ImageMediaType("RGB", 1920, 1080) },
 		operator: mo_blank_image
 	});
+	app.registerSerializer(
+		"blank_image", mo_blank_image,
+		(c) => c,
+		Utils.bindObj(["r", "g", "b", "a", "width", "height"], (d) => ({
+			r: clamp(d.r, 0, 255),
+			g: clamp(d.g, 0, 255),
+			b: clamp(d.b, 0, 255),
+			a: typeof d.a == "number" ? clamp(d.a, 0, 255) : null,
+			width: clamp(d.width, 1),
+			height: clamp(d.height, 1)
+		}))
+	);
 	/** @type {MediaOperatorDefinition<{ inType: ImageMediaType, width: number, height: number }, {}>} */
 	let mo_resize = {
 		slowSetup: async (config) => ({}),
@@ -207,7 +222,6 @@ class ImageMediaType extends MediaType {
 		getOutputs: (config) => [
 			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
 				type: new ImageMediaType(config.inType.mode, config.width, config.height),
-				id: `${config.inType.mode} ${config.inType.width} ${config.inType.height} -> ${config.width} ${config.height}`,
 				exec: (inputs) => {
 					let inputCanvas = inputs[0].cast(config.inType)
 					// resize the image
@@ -253,29 +267,18 @@ class ImageMediaType extends MediaType {
 			});
 		})
 	}
-	app.registerPaletteItem({
+	app.addPaletteItem({
 		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
 		rawSetupResult: {},
 		operator: mo_resize
 	});
-	app.registerPaletteItem({
-		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
-		rawSetupResult: {},
-		operator: mo_resize
-	});
-	app.registerPaletteItem({
-		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
-		rawSetupResult: {},
-		operator: mo_resize
-	});
-	app.registerPaletteItem({
-		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
-		rawSetupResult: {},
-		operator: mo_resize
-	});
-	app.registerPaletteItem({
-		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
-		rawSetupResult: {},
-		operator: mo_resize
-	});
+	app.registerSerializer(
+		"resize", mo_resize,
+		(c) => ({ inMode: c.inType.mode, inWidth: c.inType.width, inHeight: c.inType.height, width: c.width, height: c.height }),
+		Utils.bindObj(["inMode", "inWidth", "inHeight", "width", "height"], (d) => ({
+			inType: new ImageMediaType(d.inMode == "RGB" ? "RGB" : (d.inMode == "L" ? "L" : "RGBA"), clamp(d.inWidth, 1), clamp(d.inHeight, 1)),
+			width: clamp(d.width, 1),
+			height: clamp(d.height, 1)
+		}))
+	);
 })();

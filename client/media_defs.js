@@ -95,9 +95,8 @@ class MediaValue {
 	}
 }
 /**
- * The ID should uniquely identify this output, taking into account the config state, type of this output, and any other output-specific information.
  * @template T
- * @typedef {{ type: MediaType<T>, id: string, exec: (inputs: MediaValue<?>[]) => Progress<MediaValue<T>> }} MediaOperatorDefinedOutput
+ * @typedef {{ type: MediaType<T>, exec: (inputs: MediaValue<?>[]) => Progress<MediaValue<T>> }} MediaOperatorDefinedOutput
  */
 /**
  * @template {Object} T Saved config type
@@ -114,8 +113,6 @@ class MediaValue {
  * @template {Object} V Generated config type
  */
 class MediaOperatorInstance {
-	/** @type {Map<string, MediaValue<?>>} */
-	static GLOBAL_OUTPUT_RESULT_CACHE = new Map(); // map key format: "{operator_id}..{inputhash1}.{inputhash2}.{inputhash3}" etc
 	/**
 	 * @param {MediaCreatorApp} app
 	 * @param {{ x: number, y: number }} pos
@@ -288,7 +285,6 @@ class MediaOperatorInstance {
 		// get complete state
 		let completeState = await this.requestCompleteState();
 		let output = completeState.outputs[outputIdx];
-		// [TODO] check for cached output
 		// setup compound progress
 		let outputRelativeTime = 10;
 		let outputTime = outputRelativeTime / (outputRelativeTime + inputs.length);
@@ -303,10 +299,7 @@ class MediaOperatorInstance {
 		// compute output value
 		let outputValue = output.exec(inputValues);
 		p.trackProgress(outputValue, (pv) => (1 - outputTime) + (outputTime * pv));
-		outputValue.then((value) => value.saveAndHash().then((v) => {
-			// [TODO] Cache the result
-			p.setResult(v);
-		}));
+		outputValue.then((value) => value.saveAndHash().then((v) => p.setResult(v)));
 	})(); return p; }
 	/**
 	 * @param {number | null} input
@@ -327,6 +320,68 @@ class MediaOperatorInstance {
 		this.updateElementPreviewAndInputs();
 		this.updateElementOutputs();
 		this.app.updateViewport();
+	}
+	/** @returns {JSONValue} */
+	save() {
+		if (this.currentState.slowSetupStatus != true) throw new Error("Not done setting up!");
+		/** @type {OperatorSerializer<T, V> | undefined} */
+		let serializer = undefined;
+		for (let s of this.app.operator_serializers) {
+			if (s.operator == this.operator) serializer = s;
+		}
+		if (serializer == undefined) throw new Error("Operator cannot be serialized!");
+		// Serialize!
+		let type = serializer.id;
+		let pos = this.pos;
+		let config = serializer.serializeConfig(this.currentState.config);
+		/** @type {{ i: number, value: string, needsUpdate: boolean }[]} */
+		let outputs = [];
+		for (let [i, o] of this.currentState.outputs.entries()) {
+			if (o.currentValue != null) {
+				outputs.push({ i, value: o.currentValue.valueHash, needsUpdate: o.needsUpdate });
+			}
+		}
+		return { type, pos, config, outputs };
+	}
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @param {JSONValue} data
+	 * @returns {MediaOperatorInstance<?, ?>}
+	 */
+	static load(app, data) {
+		let loaded = Utils.obj(data, ["type", "pos", "config", "outputs"]);
+		let serializer = app.operator_serializers.find((v) => v.id == loaded.type) ?? die("Unknown operator type: " + JSON.stringify(loaded.type));
+		let pos = Utils.obj(loaded.pos, ["x", "y"]);
+		let loadedPos = { x: typeof pos.x == "number" ? pos.x : die("X position must be a number"), y: typeof pos.y == "number" ? pos.y : die("Y position must be a number") };
+		let loadedOutputs = loaded.outputs instanceof Array ? loaded.outputs
+			.map((v) => Utils.obj(v, ["i", "value", "needsUpdate"]))
+			.map((v, i) => ({
+				i: typeof v.i == "number" ? v.i : die(`Output ${i} index must be a number`),
+				value: typeof v.i == "string" ? v.i : die(`Output ${i} value hash must be a string`),
+				needsUpdate: typeof v.i == "boolean" ? v.i : die(`Output ${i} needs update flag must be a boolean`)
+			}))
+		: die("Outputs must be an array");
+		return this.loadFromSerializer(app, serializer, loadedPos, loaded.config, loadedOutputs);
+	}
+	/**
+	 * @template {Object} T
+	 * @template {Object} V
+	 * @param {MediaCreatorApp} app
+	 * @param {OperatorSerializer<T, V>} serializer
+	 * @param {Point} pos
+	 * @param {JSONValue} config
+	 * @param {{ i: number, value: string, needsUpdate: boolean }[]} outputs
+	 * @returns {MediaOperatorInstance<T, V>}
+	 */
+	static loadFromSerializer(app, serializer, pos, config, outputs) {
+		let parsedConfig = serializer.deserializeConfig(config);
+		let operator = new MediaOperatorInstance(app, pos, serializer.operator, parsedConfig);
+		operator.requestCompleteState().then((state) => outputs.forEach((o) => {
+			let output = state.outputs[o.i];
+			output.currentValue = new MediaValueHash(output.type, o.value);
+			output.needsUpdate = o.needsUpdate;
+		}));
+		return operator;
 	}
 }
 
@@ -364,3 +419,9 @@ class OpEditDialog extends CMCDialog {
 		};
 	}
 }
+
+/**
+ * @template {Object} T Saved config type
+ * @template {Object} V Generated config type
+ * @typedef {{ id: string, operator: MediaOperatorDefinition<T, V>, serializeConfig: (config: T) => JSONValue, deserializeConfig: (data: JSONValue) => T }} OperatorSerializer
+ */
