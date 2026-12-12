@@ -109,11 +109,15 @@ class MediaCreatorApp {
 		this.all_palette_items = [];
 		/** @type {OperatorSerializer<?, ?>[]} */
 		this.operator_serializers = [];
+		/** @type {FileUploadHandler<?, ?>[]} */
+		this.upload_handlers = [];
 		/** @type {JSONValue[]} */
 		this.undo_stack = [];
 		/** @type {JSONValue[]} */
 		this.redo_stack = [];
 		// Project:
+		/** @type {Object<string, { hash: string, type: string }>} */
+		this.files = {};
 		/** @type {MediaOperatorInstance<?, ?>[]} */
 		this.operators = [];
 		/** @type {Connection[]} */
@@ -157,16 +161,30 @@ class MediaCreatorApp {
 		connection.element.remove();
 		this.onInputValueUpdated(connection.destOp);
 	}
-	/**
-	 * @template {Object} T
-	 * @template {Object} V
-	 * @param {{ config: T, rawSetupResult: V, operator: MediaOperatorDefinition<T, V> }} provider
-	 */
-	addPaletteItem(provider) {
-		this.all_palette_items.push(provider);
-		// add to palette
-		let element = new MediaOperatorInstance(this, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement(provider.rawSetupResult);
-		document.querySelector("#palette")?.appendChild(element);
+	/** @param {File} file */
+	async addFile(file) {
+		let hash = await BlobStore.save(file);
+		this.files[file.name] = { hash, type: file.type };
+		return hash;
+	}
+	addDragAndDropEventListeners() {
+		window.addEventListener("dragover", (e) => e.preventDefault());
+		window.addEventListener("drop", (e) => (e.preventDefault(), [...e.dataTransfer?.files ?? []]).forEach((f) => {
+			this.addFile(f).then((hash) => this.openFile(f.name));
+		}));
+	}
+	/** @param {string} name */
+	async openFile(name) {
+		let data = this.files[name];
+		let file = new File([BlobStore.get(data.hash)], name, { type: data.type });
+		// attempt to parse file and add it to the scene
+		try {
+			let operator = await Promise.any(this.upload_handlers.map((v) => v.getConfigOrReject(file).then((w) => new MediaOperatorInstance(this, {x:0,y:0}, v.operator, w))));
+			app.addOperator(operator);
+			operator.requestCompleteState().then(() => app.afterAction());
+		} catch {
+			alert("Can't open this file");
+		}
 	}
 	afterAction() {
 		this.undo_stack.push(this.save());
@@ -192,6 +210,17 @@ class MediaCreatorApp {
 		});
 	}
 	// EDITING CALLBACKS
+	/**
+	 * @template {Object} T
+	 * @template {Object} V
+	 * @param {{ config: T, rawSetupResult: V, operator: MediaOperatorDefinition<T, V> }} provider
+	 */
+	addPaletteItem(provider) {
+		this.all_palette_items.push(provider);
+		// add to palette
+		let element = new MediaOperatorInstance(this, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement(provider.rawSetupResult);
+		document.querySelector("#palette")?.appendChild(element);
+	}
 	updateViewport() {
 		this.operators.forEach((v) => v.updateElementPos());
 		this.connections.forEach((v) => v.updateElement(this.viewport));
@@ -416,13 +445,18 @@ class MediaCreatorApp {
 	/** @returns {JSONValue} */
 	save() {
 		return {
+			files: Object.assign({}, this.files),
 			operators: this.operators.map((v) => v.save()),
 			connections: this.connections.map((v) => v.save(this.operators))
 		}
 	}
 	/** @param {JSONValue} data */
 	load(data) {
-		let loaded = Utils.obj(data, ["operators", "connections"])
+		let loaded = Utils.obj(data, ["files", "operators", "connections"])
+		let files = (loaded.files instanceof Object) ? Object.fromEntries(Object.entries(loaded.files)
+			.map((v) => /** @type {[string, { hash: JSONValue, type: JSONValue }]} */ ([v[0], Utils.obj(v[1], ["hash", "type"])]))
+			.map((v) => [v[0], { hash: String(v[1].hash), type: String(v[1].type) }])
+		) : die("Files must be an object");
 		let operators = (loaded.operators instanceof Array) ? loaded.operators.map((v) => MediaOperatorInstance.load(this, v)) : die("Operators must be array");
 		let connections = (loaded.connections instanceof Array) ? loaded.connections.map(Utils.bindObj(["s", "si", "d", "di"], (v) => new Connection(
 			operators[typeof v.s == "number" ? v.s : die("connection parameter must be numeric")],
@@ -433,6 +467,7 @@ class MediaCreatorApp {
 		// load validated data
 		for (let c of [...this.connections]) this.removeConnection(c);
 		for (let o of [...this.operators]) this.removeOperator(o);
+		this.files = files;
 		for (let o of operators) this.addOperator(o);
 		for (let c of connections) this.addConnection(c);
 	}
@@ -768,5 +803,6 @@ class DrawConnectionFromInputTouchMode extends TouchMode {
 let app = new MediaCreatorApp();
 app.addMouseEventListeners();
 app.addShortcutKeysEventListeners();
+app.addDragAndDropEventListeners();
 
 (function f() { requestAnimationFrame(f) })(); // So APPARENTLY... if there's nothing in the JS work queue, Chrome will just -forget- to convert canvases to blobs? So okay then. Here's some more work, Google Chrome. I hope you're happy.

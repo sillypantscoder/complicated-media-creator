@@ -411,3 +411,9 @@ class OpEditDialog extends CMCDialog {
  * @template {Object} V Generated config type
  * @typedef {{ id: string, operator: MediaOperatorDefinition<T, V>, serializeConfig: (config: T) => JSONValue, deserializeConfig: (data: JSONValue) => T }} OperatorSerializer
  */
+
+/**
+ * @template {Object} T Saved config type
+ * @template {Object} V Generated config type
+ * @typedef {{ getConfigOrReject: (f: File) => Promise<T>, operator: MediaOperatorDefinition<T, V> }} FileUploadHandler
+ */

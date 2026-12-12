@@ -16,7 +16,10 @@ class ImageMediaType extends MediaType {
 		let url = URL.createObjectURL(blob);
 		let image = new Image();
 		image.src = url;
-		await new Promise((resolve) => image.addEventListener("load", resolve, { once: true }));
+		await new Promise((resolve, reject) => {
+			image.addEventListener("error", reject, { once: true });
+			image.addEventListener("load", resolve, { once: true });
+		});
 		URL.revokeObjectURL(url);
 		// adjust size of this type
 		if (adjustSize) {
@@ -105,15 +108,13 @@ class ImageMediaType extends MediaType {
 			return () => ({ file: currentConfig.file });
 		})
 	};
-	window.addEventListener("dragover", (e) => e.preventDefault());
-	window.addEventListener("drop", (e) => (e.preventDefault(), [...e.dataTransfer?.files ?? []]).filter((f) => ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)).forEach((f) => {
-		// attempt to parse each image and add it to the scene
-		let operator = new MediaOperatorInstance(app, { x: 0, y: 0 }, mo_raw_image, {
-			file: f
-		});
-		app.addOperator(operator);
-		operator.requestCompleteState().then(() => app.afterAction());
-	}));
+	app.upload_handlers.push({
+		getConfigOrReject: (f) => new Promise((resolve, reject) => {
+			if (! ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)) reject();
+			resolve({ file: f });
+		}),
+		operator: mo_raw_image
+	});
 	app.registerSerializer(
 		"raw_image", mo_raw_image,
 		(c) => c.file.name,
