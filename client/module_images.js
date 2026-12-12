@@ -112,6 +112,7 @@ class ImageMediaType extends MediaType {
 			file: f
 		});
 		app.addOperator(operator);
+		operator.requestCompleteState().then(() => app.afterAction());
 	}));
 	app.registerSerializer(
 		"raw_image", mo_raw_image,

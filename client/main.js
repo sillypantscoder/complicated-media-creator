@@ -109,13 +109,19 @@ class MediaCreatorApp {
 		this.all_palette_items = [];
 		/** @type {OperatorSerializer<?, ?>[]} */
 		this.operator_serializers = [];
+		/** @type {JSONValue[]} */
+		this.undo_stack = [];
+		/** @type {JSONValue[]} */
+		this.redo_stack = [];
 		// Project:
 		/** @type {MediaOperatorInstance<?, ?>[]} */
 		this.operators = [];
 		/** @type {Connection[]} */
 		this.connections = [];
 		this.currentTask = null;
+		this.undo_stack.push(this.save());
 	}
+	// EDITING
 	/** @param {MediaOperatorInstance<?, ?>} operator */
 	addOperator(operator) {
 		this.operators.push(operator);
@@ -151,10 +157,6 @@ class MediaCreatorApp {
 		connection.element.remove();
 		this.onInputValueUpdated(connection.destOp);
 	}
-	updateViewport() {
-		this.operators.forEach((v) => v.updateElementPos());
-		this.connections.forEach((v) => v.updateElement(this.viewport));
-	}
 	/**
 	 * @template {Object} T
 	 * @template {Object} V
@@ -165,6 +167,34 @@ class MediaCreatorApp {
 		// add to palette
 		let element = new MediaOperatorInstance(this, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement(provider.rawSetupResult);
 		document.querySelector("#palette")?.appendChild(element);
+	}
+	afterAction() {
+		this.undo_stack.push(this.save());
+		this.redo_stack = [];
+	}
+	undo() {
+		this.undo_stack.pop();
+		let newState = this.undo_stack.at(-1);
+		if (newState == undefined) return this.undo_stack.push(this.save());
+		this.redo_stack.push(this.save());
+		this.load(newState);
+	}
+	redo() {
+		let newState = this.redo_stack.pop();
+		if (newState == undefined) return;
+		this.undo_stack.push(newState);
+		this.load(newState);
+	}
+	addShortcutKeysEventListeners() {
+		window.addEventListener("keydown", (e) => {
+			if (e.ctrlKey && e.key == "z") this.undo();
+			if (e.ctrlKey && (e.key == "y" || e.key == "Z")) this.redo();
+		});
+	}
+	// EDITING CALLBACKS
+	updateViewport() {
+		this.operators.forEach((v) => v.updateElementPos());
+		this.connections.forEach((v) => v.updateElement(this.viewport));
 	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?>} srcOp
@@ -196,6 +226,7 @@ class MediaCreatorApp {
 		// create new connection
 		let connection = new Connection(srcOp, srcIdx, destOp, destIdx);
 		this.addConnection(connection);
+		this.afterAction();
 		return true;
 	}
 	/**
@@ -240,6 +271,7 @@ class MediaCreatorApp {
 		});
 		operator.updateElementOutputs();
 	}
+	// OUTPUT VALUE CALCULATION
 	/** @param {MediaOperatorInstance<?, ?>} operator */
 	getActualValuesForOperatorInputs(operator) {
 		if (operator.currentState.slowSetupStatus != true) return [null];
@@ -541,7 +573,9 @@ class DragNewOperatorOutTouchMode extends TouchMode {
 				y: previousY+this.displayOffset.y
 			});
 			let newOp = new MediaOperatorInstance(this.touch.app, pos, this.provider.operator, this.provider.config);
+			newOp.setCurrentStateWithSetupResult(this.provider.config, this.provider.rawSetupResult);
 			this.touch.app.addOperator(newOp);
+			this.touch.app.afterAction();
 		}
 	}
 	/**
@@ -589,6 +623,10 @@ class ClickOrMoveOperatorTouchMode extends TouchMode {
 		} else if (previousX < 0) {
 			// remove operator
 			this.touch.app.removeOperator(this.operator);
+			this.touch.app.afterAction();
+		} else {
+			// just moved the operator
+			this.touch.app.afterAction();
 		}
 	}
 }
@@ -729,5 +767,6 @@ class DrawConnectionFromInputTouchMode extends TouchMode {
 
 let app = new MediaCreatorApp();
 app.addMouseEventListeners();
+app.addShortcutKeysEventListeners();
 
 (function f() { requestAnimationFrame(f) })(); // So APPARENTLY... if there's nothing in the JS work queue, Chrome will just -forget- to convert canvases to blobs? So okay then. Here's some more work, Google Chrome. I hope you're happy.

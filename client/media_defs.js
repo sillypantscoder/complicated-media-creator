@@ -235,17 +235,7 @@ class MediaOperatorInstance {
 	}
 	/** @param {V} rawSetupResult */
 	createPalettePreviewElement(rawSetupResult) {
-		let fullConfig = Object.assign({}, this.currentState.config, rawSetupResult);
-		this.currentState = {
-			config: this.currentState.config,
-			slowSetupStatus: true,
-			rawSetupResult,
-			fullConfig,
-			inputTypes: this.operator.getInputs(fullConfig),
-			outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
-		}
-		this.updateElementPreviewAndInputs();
-		this.updateElementOutputs();
+		this.setCurrentStateWithSetupResult(this.currentState.config, rawSetupResult);
 		[...this.element.outputContainer.children].forEach((v) => {
 			v.children[0].setAttribute("style", v.children[0].getAttribute("style") + ` border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em;`);
 			v.children[1].remove();
@@ -260,21 +250,28 @@ class MediaOperatorInstance {
 			// Initiate slow setup
 			return this.currentState.slowSetupStatus = (async () => {
 				let rawSetupResult = await this.operator.slowSetup(this.currentState.config);
-				let fullConfig = Object.assign({}, this.currentState.config, rawSetupResult);
-				this.currentState = {
-					config: this.currentState.config,
-					slowSetupStatus: true,
-					rawSetupResult,
-					fullConfig,
-					inputTypes: this.operator.getInputs(fullConfig),
-					outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
-				};
-				this.updateElementPreviewAndInputs();
-				this.updateElementOutputs();
-				this.app.updateViewport();
-				return this.currentState;
+				return this.setCurrentStateWithSetupResult(this.currentState.config, rawSetupResult);
 			})();
 		} else return this.currentState.slowSetupStatus;
+	}
+	/**
+	 * @param {T} config
+	 * @param {V} rawSetupResult
+	 */
+	setCurrentStateWithSetupResult(config, rawSetupResult) {
+		let fullConfig = Object.assign({}, config, rawSetupResult);
+		this.currentState = {
+			config,
+			slowSetupStatus: true,
+			rawSetupResult,
+			fullConfig,
+			inputTypes: this.operator.getInputs(fullConfig),
+			outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
+		};
+		this.updateElementPreviewAndInputs();
+		this.updateElementOutputs();
+		this.app.updateViewport();
+		return this.currentState;
 	}
 	/**
 	 * @param {MediaValueHash<?>[]} inputs
@@ -308,18 +305,7 @@ class MediaOperatorInstance {
 	tryAdapt(input, newType) {
 		if (this.currentState.slowSetupStatus != true) return;
 		let newState = this.operator.tryAdapt(this.currentState.config, this.currentState.rawSetupResult, input, newType);
-		let fullConfig = Object.assign({}, newState.config, newState.setupResult);
-		this.currentState = {
-			config: newState.config,
-			slowSetupStatus: true,
-			rawSetupResult: newState.setupResult,
-			fullConfig,
-			inputTypes: this.operator.getInputs(fullConfig),
-			outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
-		};
-		this.updateElementPreviewAndInputs();
-		this.updateElementOutputs();
-		this.app.updateViewport();
+		this.setCurrentStateWithSetupResult(newState.config, newState.setupResult);
 	}
 	/** @returns {JSONValue} */
 	save() {
@@ -332,8 +318,8 @@ class MediaOperatorInstance {
 		if (serializer == undefined) throw new Error("Operator cannot be serialized!");
 		// Serialize!
 		let type = serializer.id;
-		let pos = this.pos;
-		let config = serializer.serializeConfig(this.currentState.config);
+		let pos = Object.assign({}, this.pos);
+		let config = structuredClone(serializer.serializeConfig(this.currentState.config));
 		/** @type {{ i: number, value: string, needsUpdate: boolean }[]} */
 		let outputs = [];
 		for (let [i, o] of this.currentState.outputs.entries()) {
@@ -404,7 +390,7 @@ class OpEditDialog extends CMCDialog {
 	doSave() {
 		this.operator.currentState.config = this.getNewConfig();
 		this.operator.app.onOperatorConfigUpdated(this.operator);
-		console.log(this.operator.currentState);
+		this.operator.requestCompleteState().then(() => this.operator.app.afterAction());
 	}
 	/**
 	 * @template {Object} T Saved config type
