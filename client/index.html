@@ -95,8 +95,17 @@ dialog {
 	font-size: 1.75vmax;
 	padding: 0;
 	border-radius: 1em;
+	border: 0.125em solid currentColor;
+	background: black;
+	color: white;
 	&::backdrop {
 		background: #0007;
+	}
+	& header {
+		padding: 0.25em;
+		display: flex;
+		flex-direction: row;
+		background: #444;
 	}
 	& section {
 		margin: 1em;

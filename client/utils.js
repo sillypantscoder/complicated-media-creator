@@ -98,6 +98,16 @@ class Utils {
 		return (data) => func(this.obj(data, keys));
 	}
 	/**
+	 * @template T
+	 * @template V
+	 * @param {{ [x: string]: T }} obj
+	 * @param {(k: string, v: T) => V} func
+	 * @returns {{ [x: string]: V }}
+	 */
+	static mapValues(obj, func) {
+		return Object.fromEntries(Object.entries(obj).map((v) => [v[0], func(v[0], v[1])]));
+	}
+	/**
 	 * Uses canvas.measureText to compute and return the width of the given text of given font in pixels.
 	 *
 	 * @param {String} text The text to be rendered.
@@ -316,7 +326,6 @@ class CMCDialog {
 		this.parentElement = document.createElement("dialog");
 		this.parentElement.setAttribute("closedby", "closerequest");
 		let header = this.parentElement.appendChild(document.createElement("header"));
-		header.setAttribute("style", "padding: 0.25em; display: flex; flex-direction: row; background: #BBB;");
 		header.innerHTML = `<div style="flex-grow: 1; margin: 0.75em; font-weight: bold;"></div><button class="theme-btn">${closeText}</button><button class="theme-btn theme-btn-accent">${saveText}</button>`;
 		header.children[0].textContent = title;
 		header.children[1].addEventListener("click", () => this.close());

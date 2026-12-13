@@ -64,9 +64,26 @@ class ImageMediaType extends MediaType {
 			return true;
 		} else return false;
 	}
+	toJSON() {
+		return {
+			mode: this.mode,
+			width: this.width,
+			height: this.height
+		}
+	}
+	/** @param {JSONValue} data */
+	static fromJSON(data) {
+		let v = Utils.obj(data, ["mode", "width", "height"]);
+		return new ImageMediaType(
+			v.mode == "RGB" ? "RGB" : (v.mode == "L" ? "L" : "RGBA"),
+			clamp(v.width, 1),
+			clamp(v.height, 1)
+		);
+	}
 }
 
 (() => {
+	app.media_type_ids.set("image", ImageMediaType);
 	/** @type {MediaOperatorDefinition<{ file: File }, { type: ImageMediaType, hash: string }>} */
 	let mo_raw_image = {
 		slowSetup: async (config) => {
@@ -108,12 +125,17 @@ class ImageMediaType extends MediaType {
 			return () => ({ file: currentConfig.file });
 		})
 	};
-	app.upload_handlers.push({
-		getConfigOrReject: (f) => new Promise((resolve, reject) => {
-			if (! ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)) reject();
-			resolve({ file: f });
-		}),
-		operator: mo_raw_image
+	app.upload_handlers.push((f) => {
+		let p = new Progress();
+		(async () => {
+			// check file type
+			if (! ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)) throw new Error("Not an image file");
+			// load image
+			let type = new ImageMediaType("RGBA", 1, 1);
+			let value = await type.parse(f, true);
+			return new MediaValue(type, value);
+		})().then((v) => p.setResult(v));
+		return p;
 	});
 	app.registerSerializer(
 		"raw_image", mo_raw_image,
@@ -276,9 +298,9 @@ class ImageMediaType extends MediaType {
 	});
 	app.registerSerializer(
 		"resize", mo_resize,
-		(c) => ({ inMode: c.inType.mode, inWidth: c.inType.width, inHeight: c.inType.height, width: c.width, height: c.height }),
-		Utils.bindObj(["inMode", "inWidth", "inHeight", "width", "height"], (d) => ({
-			inType: new ImageMediaType(d.inMode == "RGB" ? "RGB" : (d.inMode == "L" ? "L" : "RGBA"), clamp(d.inWidth, 1), clamp(d.inHeight, 1)),
+		(c) => ({ inType: c.inType.toJSON(), width: c.width, height: c.height }),
+		Utils.bindObj(["inType", "width", "height"], (d) => ({
+			inType: ImageMediaType.fromJSON(d.inType),
 			width: clamp(d.width, 1),
 			height: clamp(d.height, 1)
 		}))

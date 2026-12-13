@@ -30,6 +30,17 @@ class MediaType {
 	equals(other) {
 		return false;
 	}
+	/** @returns {JSONValue} */
+	toJSON() {
+		throw new Error(`Cannot save base media type to JSON`);
+	}
+	/**
+	 * @param {JSONValue} data
+	 * @returns {MediaType<?>}
+	 */
+	static fromJSON(data) {
+		throw new Error(`Cannot save base media type to JSON`);
+	}
 }
 /** @template T */
 class MediaValueHash {
@@ -410,10 +421,4 @@ class OpEditDialog extends CMCDialog {
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
  * @typedef {{ id: string, operator: MediaOperatorDefinition<T, V>, serializeConfig: (config: T) => JSONValue, deserializeConfig: (data: JSONValue) => T }} OperatorSerializer
- */
-
-/**
- * @template {Object} T Saved config type
- * @template {Object} V Generated config type
- * @typedef {{ getConfigOrReject: (f: File) => Promise<T>, operator: MediaOperatorDefinition<T, V> }} FileUploadHandler
  */

@@ -109,15 +109,15 @@ class MediaCreatorApp {
 		this.all_palette_items = [];
 		/** @type {OperatorSerializer<?, ?>[]} */
 		this.operator_serializers = [];
-		/** @type {FileUploadHandler<?, ?>[]} */
+		/** @type {((f: File) => Progress<MediaValue<?>>)[]} */
 		this.upload_handlers = [];
+		/** @type {Map<string, { new (...args: ?): MediaType<?>, fromJSON: (data: JSONValue) => MediaType<?> }>} */
+		this.media_type_ids = new Map();
 		/** @type {JSONValue[]} */
 		this.undo_stack = [];
 		/** @type {JSONValue[]} */
 		this.redo_stack = [];
 		// Project:
-		/** @type {Object<string, { hash: string, type: string }>} */
-		this.files = {};
 		/** @type {MediaOperatorInstance<?, ?>[]} */
 		this.operators = [];
 		/** @type {Connection[]} */
@@ -163,28 +163,22 @@ class MediaCreatorApp {
 	}
 	/** @param {File} file */
 	async addFile(file) {
-		let hash = await BlobStore.save(file);
-		this.files[file.name] = { hash, type: file.type };
-		return hash;
+		// attempt to parse
+		let decodedValue = await Promise.any(this.upload_handlers.map((h) => new Promise((/** @type {(value: MediaValue<?>) => void} */ resolve, reject) => {
+			let p = h(file);
+			p.then(resolve);
+			p.onCrash.push(reject);
+			return p;
+		})));
+		let valueHash = await decodedValue.saveAndHash();
+		// add to scene
+		let operator = new MediaOperatorInstance(this, { x: 0, y: 0 }, mo_file, { filename: file.name, valueHash });
+		app.addOperator(operator);
+		operator.requestCompleteState().then(() => this.afterAction());
 	}
 	addDragAndDropEventListeners() {
 		window.addEventListener("dragover", (e) => e.preventDefault());
-		window.addEventListener("drop", (e) => (e.preventDefault(), [...e.dataTransfer?.files ?? []]).forEach((f) => {
-			this.addFile(f).then((hash) => this.openFile(f.name));
-		}));
-	}
-	/** @param {string} name */
-	async openFile(name) {
-		let data = this.files[name];
-		let file = new File([BlobStore.get(data.hash)], name, { type: data.type });
-		// attempt to parse file and add it to the scene
-		try {
-			let operator = await Promise.any(this.upload_handlers.map((v) => v.getConfigOrReject(file).then((w) => new MediaOperatorInstance(this, {x:0,y:0}, v.operator, w))));
-			app.addOperator(operator);
-			operator.requestCompleteState().then(() => app.afterAction());
-		} catch {
-			alert("Can't open this file");
-		}
+		window.addEventListener("drop", (e) => (e.preventDefault(), [...e.dataTransfer?.files ?? []]).forEach((f) => this.addFile(f)));
 	}
 	afterAction() {
 		this.undo_stack.push(this.save());
@@ -442,21 +436,26 @@ class MediaCreatorApp {
 	registerSerializer(id, operator, serializeConfig, deserializeConfig) {
 		this.operator_serializers.push({ id, operator, serializeConfig, deserializeConfig });
 	}
+	/**
+	 * @param {MediaType<?>} type
+	 * @returns {string | null}
+	 */
+	getTypeIDOfMediaType(type) {
+		for (let entry of this.media_type_ids.entries()) {
+			if (type instanceof entry[1]) return entry[0];
+		}
+		return null;
+	}
 	/** @returns {JSONValue} */
 	save() {
 		return {
-			files: Object.assign({}, this.files),
 			operators: this.operators.map((v) => v.save()),
 			connections: this.connections.map((v) => v.save(this.operators))
 		}
 	}
 	/** @param {JSONValue} data */
 	load(data) {
-		let loaded = Utils.obj(data, ["files", "operators", "connections"])
-		let files = (loaded.files instanceof Object) ? Object.fromEntries(Object.entries(loaded.files)
-			.map((v) => /** @type {[string, { hash: JSONValue, type: JSONValue }]} */ ([v[0], Utils.obj(v[1], ["hash", "type"])]))
-			.map((v) => [v[0], { hash: String(v[1].hash), type: String(v[1].type) }])
-		) : die("Files must be an object");
+		let loaded = Utils.obj(data, ["operators", "connections"])
 		let operators = (loaded.operators instanceof Array) ? loaded.operators.map((v) => MediaOperatorInstance.load(this, v)) : die("Operators must be array");
 		let connections = (loaded.connections instanceof Array) ? loaded.connections.map(Utils.bindObj(["s", "si", "d", "di"], (v) => new Connection(
 			operators[typeof v.s == "number" ? v.s : die("connection parameter must be numeric")],
@@ -467,7 +466,6 @@ class MediaCreatorApp {
 		// load validated data
 		for (let c of [...this.connections]) this.removeConnection(c);
 		for (let o of [...this.operators]) this.removeOperator(o);
-		this.files = files;
 		for (let o of operators) this.addOperator(o);
 		for (let c of connections) this.addConnection(c);
 	}
@@ -798,7 +796,6 @@ class DrawConnectionFromInputTouchMode extends TouchMode {
 
 
 
-// main script (TEST!)
 
 let app = new MediaCreatorApp();
 app.addMouseEventListeners();
@@ -806,3 +803,48 @@ app.addShortcutKeysEventListeners();
 app.addDragAndDropEventListeners();
 
 (function f() { requestAnimationFrame(f) })(); // So APPARENTLY... if there's nothing in the JS work queue, Chrome will just -forget- to convert canvases to blobs? So okay then. Here's some more work, Google Chrome. I hope you're happy.
+
+
+
+/** @type {MediaOperatorDefinition<{ filename: string, valueHash: MediaValueHash<?> }, { value: MediaValue<?> }>} */
+let mo_file = {
+	slowSetup: async (config) => ({ value: await config.valueHash.getParsedValue() }),
+	getInputs: (config) => [],
+	getOutputs: (config) => [
+		/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+			type: config.value.type,
+			exec: (inputs) => {
+				return Progress.instant(config.value);
+			}
+		})
+	],
+	tryAdapt: (config, setupResult, input, newType) => ({ config, setupResult }),
+	configEquals: (a, b) => a.valueHash.valueHash == b.valueHash.valueHash,
+	makePreviewElement: (config) => {
+		let e = document.createElement("div");
+		e.innerHTML = `<h4>File</h4><p></p>`;
+		e.children[1].textContent = config.filename;
+		return e;
+	},
+	dialog: OpEditDialog.createProvider((element, currentConfig) => {
+		// Build content
+		element.appendChild(document.createElement("p")).innerText = "Display filename:";
+		// New config provider
+		return () => ({ filename: currentConfig.filename, valueHash: currentConfig.valueHash });
+	})
+};
+app.registerSerializer(
+	"file", mo_file,
+	(c) => ({
+		filename: c.filename,
+		typeID: app.getTypeIDOfMediaType(c.valueHash.type),
+		type: c.valueHash.type.toJSON(),
+		value: c.valueHash.valueHash
+	}),
+	Utils.bindObj(["filename", "typeID", "type", "value"], (d) => {
+		let type = app.media_type_ids.get(String(d.typeID))?.fromJSON(d.type);
+		if (type == undefined) throw new Error("Failed to decode media type: " + JSON.stringify(d.typeID));
+		let valueHash = new MediaValueHash(type, String(d.value));
+		return { filename: String(d.filename), valueHash };
+	})
+);
