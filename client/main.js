@@ -469,6 +469,71 @@ class MediaCreatorApp {
 		for (let o of operators) this.addOperator(o);
 		for (let c of connections) this.addConnection(c);
 	}
+	downloadProject() {
+		let mainSave = this.save();
+		// Get all files to save
+		/** @type {Set<string>} */
+		let fileHashes = new Set();
+		for (let op of this.operators) {
+			if (op.currentState.slowSetupStatus != true) throw new Error("Not done setting up yet!");
+			if (op.operator == mo_file) {
+				/** @type {MediaOperatorInstance<{ filename: string, valueHash: MediaValueHash<?> }, { value: MediaValue<?> }>} */
+				let _op = op;
+				fileHashes.add(_op.currentState.config.valueHash.valueHash);
+			}
+			for (let o of op.currentState.outputs) {
+				if (o.currentValue != null) {
+					fileHashes.add(o.currentValue.valueHash);
+				}
+			}
+		}
+		// Zip
+		let zip = new JSZip();
+		zip.file("project.json", JSON.stringify(mainSave));
+		for (let hash of fileHashes) {
+			zip.file(hash + ".dat", BlobStore.get(hash));
+		}
+		zip.generateAsync({ type: "blob" }).then((blob) => {
+			let url = URL.createObjectURL(blob);
+			let a = document.createElement("a");
+			a.href = url;
+			a.download = "project.zip";
+			a.click();
+		});
+	}
+	/** @param {Blob} zipFile */
+	async loadProjectFromFile(zipFile) {
+		// Load files from zip
+		try {
+			var zip = await JSZip.loadAsync(zipFile);
+		} catch {
+			throw new Error("Error unpacking zip file");
+		}
+		/** @type {string | null} */
+		let mainData = null;
+		/** @type {Promise<?>[]} */
+		let waitFor = [];
+		zip.forEach((path, f) => {
+			if (path == "project.json") waitFor.push(f.async("string").then((data) => mainData = data));
+			else if (/^[0-9a-f]+\.dat$/.test(path)) waitFor.push(f.async("blob").then((blob) => BlobStore.save(blob)));
+			else console.warn("Unexpected file in uploaded zip: " + JSON.stringify(path));
+		});
+		await Promise.all(waitFor);
+		// Load main data
+		if (mainData == null) throw new Error("Main data is missing in zip file!");
+		this.load(JSON.parse(mainData));
+		Promise.all(this.operators.map((v) => v.requestCompleteState())).then(() => this.afterAction());
+	}
+	requestUploadProject() {
+		let e = document.createElement("input");
+		e.setAttribute("type", "file");
+		e.click();
+		e.addEventListener("input", () => {
+			let file = e.files?.[0];
+			if (file == undefined) return;
+			this.loadProjectFromFile(file);
+		});
+	}
 }
 class TrackedTouch {
 	/**

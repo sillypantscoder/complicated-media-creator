@@ -354,8 +354,8 @@ class MediaOperatorInstance {
 			.map((v) => Utils.obj(v, ["i", "value", "needsUpdate"]))
 			.map((v, i) => ({
 				i: typeof v.i == "number" ? v.i : die(`Output ${i} index must be a number`),
-				value: typeof v.i == "string" ? v.i : die(`Output ${i} value hash must be a string`),
-				needsUpdate: typeof v.i == "boolean" ? v.i : die(`Output ${i} needs update flag must be a boolean`)
+				value: typeof v.value == "string" ? v.value : die(`Output ${i} value hash must be a string`),
+				needsUpdate: typeof v.needsUpdate == "boolean" ? v.needsUpdate : die(`Output ${i} needs update flag must be a boolean`)
 			}))
 		: die("Outputs must be an array");
 		return this.loadFromSerializer(app, serializer, loadedPos, loaded.config, loadedOutputs);
@@ -373,11 +373,14 @@ class MediaOperatorInstance {
 	static loadFromSerializer(app, serializer, pos, config, outputs) {
 		let parsedConfig = serializer.deserializeConfig(config);
 		let operator = new MediaOperatorInstance(app, pos, serializer.operator, parsedConfig);
-		operator.requestCompleteState().then((state) => outputs.forEach((o) => {
-			let output = state.outputs[o.i];
-			output.currentValue = new MediaValueHash(output.type, o.value);
-			output.needsUpdate = o.needsUpdate;
-		}));
+		operator.requestCompleteState().then((state) => {
+			outputs.forEach((o) => {
+				let output = state.outputs[o.i];
+				output.currentValue = new MediaValueHash(output.type, o.value);
+				output.needsUpdate = o.needsUpdate;
+			});
+			app.operators.forEach((v) => v.updateElementOutputs());
+		});
 		return operator;
 	}
 }

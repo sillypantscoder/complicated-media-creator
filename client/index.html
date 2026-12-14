@@ -111,6 +111,9 @@ dialog {
 		margin: 1em;
 	}
 }
+footer {
+	padding: 0.125em 0.5em;
+}
 		</style>
 	</head>
 	<body>
@@ -118,7 +121,8 @@ dialog {
 			<aside id="palette"></aside>
 			<main id="mainContainer"><svg id="canvasBackgroundSVG"></svg></main>
 		</div>
-		<footer>Footer content goes here</footer>
+		<footer>Project: <button class="theme-btn" onclick="app.downloadProject();"><svg style="width: 1em;" viewBox="0 0 20 20"><path d="M 9 2 L 11 2 L 11 11 L 15 7 L 16 8 L 10 14 L 4 8 L 5 7 L 9 11 Z M 3 13 L 5 13 L 5 16 L 15 16 L 15 13 L 17 13 L 17 18 L 3 18 Z" /></svg></button><button class="theme-btn" onclick="app.requestUploadProject();"><svg style="width: 1em;" viewBox="0 0 20 20"><path d="M 11 14 L 9 14 L 9 5 L 5 9 L 4 8 L 10 2 L 16 8 L 15 9 L 11 5 Z M 3 13 L 5 13 L 5 16 L 15 16 L 15 13 L 17 13 L 17 18 L 3 18 Z" /></svg></button></footer>
+		<script src="jszip.min.js"></script>
 		<script src="utils.js"></script>
 		<script src="media_defs.js"></script>
 		<script src="main.js"></script>
