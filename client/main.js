@@ -894,8 +894,11 @@ let mo_file = {
 	dialog: OpEditDialog.createProvider((element, currentConfig) => {
 		// Build content
 		element.appendChild(document.createElement("p")).innerText = "Display filename:";
+		let text = element.appendChild(document.createElement("input"));
+			text.setAttribute("type", "text");
+			text.value = currentConfig.filename;
 		// New config provider
-		return () => ({ filename: currentConfig.filename, valueHash: currentConfig.valueHash });
+		return () => ({ filename: text.value, valueHash: currentConfig.valueHash });
 	})
 };
 app.registerSerializer(

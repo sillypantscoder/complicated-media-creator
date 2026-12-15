@@ -98,47 +98,6 @@ class ImageMediaType extends MediaType {
 
 (() => {
 	app.media_type_ids.set("image", ImageMediaType);
-	/** @type {MediaOperatorDefinition<{ file: File }, { type: ImageMediaType, hash: string }>} */
-	let mo_raw_image = {
-		slowSetup: async (config) => {
-			// Attempt to load this file
-			let type = new ImageMediaType("RGBA", 1, 1);
-			let parsed = await type.parse(config.file, true);
-			// Save and hash
-			let hashedValue = await new MediaValue(type, parsed).saveAndHash();
-			return { type, hash: hashedValue.valueHash };
-		},
-		getInputs: (config) => [],
-		getOutputs: (config) => [
-			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
-				type: config.type,
-				exec: (inputs) => {
-					// start progress
-					let p = new Progress();
-					(async () => {
-						// dereference config hash
-						let hashObj = new MediaValueHash(config.type, config.hash);
-						return await hashObj.getParsedValue();
-					})().then((v) => p.setResult(v));
-					return p;
-				}
-			})
-		],
-		tryAdapt: (config, setupResult, input, newType) => ({ config, setupResult }),
-		configEquals: (a, b) => a.hash == b.hash,
-		makePreviewElement: (config) => {
-			let e = document.createElement("div");
-			e.innerHTML = `<h4>Image</h4><p></p>`;
-			e.children[1].textContent = config.file.name;
-			return e;
-		},
-		dialog: OpEditDialog.createProvider((element, currentConfig) => {
-			// Build content
-			element.appendChild(document.createElement("p")).innerText = "This operator cannot be edited... yet!";
-			// New config provider
-			return () => ({ file: currentConfig.file });
-		})
-	};
 	app.upload_handlers.push((f) => {
 		let p = new Progress();
 		(async () => {
@@ -151,11 +110,6 @@ class ImageMediaType extends MediaType {
 		})().then((v) => p.setResult(v));
 		return p;
 	});
-	app.registerSerializer(
-		"raw_image", mo_raw_image,
-		(c) => c.file.name,
-		(d) => { throw new Error(String(d)); }
-	);
 	/** @type {MediaOperatorDefinition<{ r: number, g: number, b: number, a: number | null, width: number, height: number }, { outType: ImageMediaType }>} */
 	let mo_blank_image = {
 		slowSetup: async (config) => {
@@ -317,6 +271,64 @@ class ImageMediaType extends MediaType {
 			inType: ImageMediaType.fromJSON(d.inType),
 			width: clamp(d.width, 1),
 			height: clamp(d.height, 1)
+		}))
+	);
+	/** @type {MediaOperatorDefinition<{ width: number, height: number, r: number, g: number, b: number }, { inType: ImageMediaType }>} */
+	let mo_background = {
+		slowSetup: async (config) => ({ inType: new ImageMediaType("RGBA", config.width, config.height) }),
+		getInputs: (config) => [config.inType],
+		getOutputs: (config) => [
+			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+				type: new ImageMediaType("RGB", config.width, config.height),
+				exec: (inputs) => {
+					let inputCanvas = inputs[0].cast(config.inType)
+					// apply background
+					let newCanvas = new OffscreenCanvas(config.width, config.height);
+					let ctx = newCanvas.getContext('2d');
+					if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+					ctx.fillStyle = Utils.colorRGBToHex(config);
+					ctx.fillRect(0, 0, config.width, config.height);
+					ctx.drawImage(inputCanvas.value, 0, 0);
+					// finish
+					let outputValue = new MediaValue(new ImageMediaType("RGB", config.width, config.height), newCanvas);
+					return Progress.instant(outputValue);
+				}
+			})
+		],
+		tryAdapt: (config, setupResult, input, newType) => newType instanceof ImageMediaType ? {
+			config: Object.assign({}, config, { width: newType.width, height: newType.height }),
+			setupResult: { inType: new ImageMediaType("RGBA", newType.width, newType.height) }
+		} : { config, setupResult },
+		configEquals: (a, b) => a.inType.equals(b.inType) && a.width == b.width && a.height == b.height,
+		makePreviewElement: (config) => {
+			let e = document.createElement("div");
+			e.innerHTML = `<h4>Add Background</h4><p>Color: ${Utils.colorRGBToHex(config)}</p>`;
+			return e;
+		},
+		dialog: OpEditDialog.createProvider((element, currentConfig) => {
+			// Build content
+			element.appendChild(document.createElement("h4")).innerText = "Background Color:";
+			let colorInput = element.appendChild(document.createElement("input"));
+				colorInput.setAttribute("type", "color");
+				colorInput.value = Utils.colorRGBToHex(currentConfig);
+			// New config provider
+			return () => Object.assign({}, currentConfig, Utils.colorHexToRGB(colorInput.value));
+		})
+	}
+	app.addPaletteItem({
+		config: { width: 1920, height: 1080, r: 0, g: 0, b: 0 },
+		rawSetupResult: { inType: new ImageMediaType("RGBA", 1920, 1080) },
+		operator: mo_background
+	});
+	app.registerSerializer(
+		"background", mo_background,
+		(c) => c,
+		Utils.bindObj(["width", "height", "r", "g", "b"], (d) => ({
+			width: clamp(d.width, 1),
+			height: clamp(d.height, 1),
+			r: clamp(d.r, 0, 255),
+			g: clamp(d.g, 0, 255),
+			b: clamp(d.b, 0, 255)
 		}))
 	);
 })();
