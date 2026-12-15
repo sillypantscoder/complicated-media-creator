@@ -319,25 +319,35 @@ class Progress {
 class CMCDialog {
 	/**
 	 * @param {string} title
-	 * @param {string} closeText
-	 * @param {string | null} saveText
 	 */
-	constructor(title, closeText, saveText) {
+	constructor(title) {
 		this.parentElement = document.createElement("dialog");
 		this.parentElement.setAttribute("closedby", "closerequest");
 		let header = this.parentElement.appendChild(document.createElement("header"));
-		header.innerHTML = `<div style="flex-grow: 1; margin: 0.75em; font-weight: bold;"></div><button class="theme-btn">${closeText}</button><button class="theme-btn theme-btn-accent">${saveText}</button>`;
+		header.innerHTML = `<div style="flex-grow: 1; margin: 0.75em; font-weight: bold;"></div>`;
 		header.children[0].textContent = title;
-		header.children[1].addEventListener("click", () => this.close());
-		if (saveText == null) header.children[2].remove();
-		else header.children[2].addEventListener("click", () => (this.doSave(), this.close()));
 		this.content = this.parentElement.appendChild(document.createElement("section"));
+	}
+	/**
+	 * @param {string} text
+	 * @param {boolean} highlighted
+	 * @param {((this: this) => void) | "close" | [(this: this) => void, "close"]} callback
+	 */
+	appendHeaderButton(text, highlighted, callback) {
+		let btn = this.parentElement.children[0].appendChild(document.createElement("button"));
+		btn.classList.add("theme-btn");
+		if (highlighted) btn.classList.add("theme-btn-accent");
+		btn.innerText = text;
+		btn.addEventListener("click", () => {
+			if (callback == "close") this.close();
+			else if (callback instanceof Array) callback[0].call(this), this.close();
+			else callback.call(this);
+		});
 	}
 	show() {
 		document.body.appendChild(this.parentElement);
 		this.parentElement.showModal();
 	}
-	doSave() {}
 	close() {
 		this.parentElement.close();
 		this.parentElement.remove();

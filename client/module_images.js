@@ -37,6 +37,7 @@ class ImageMediaType extends MediaType {
 		let d = Date.now()
 		return value.convertToBlob({ type: "image/png" }).then((v) => (console.warn("encoding PNG took", Date.now()-d, "ms"), v));
 	}
+	getFileExtension() { return "png"; }
 	/**
 	 * @param {OffscreenCanvas} value
 	 * @param {HTMLCanvasElement} canvas
@@ -46,6 +47,19 @@ class ImageMediaType extends MediaType {
 		canvas.height = value.height;
 		let ctx = canvas.getContext('2d');
 		if (ctx == null) throw new Error("missing context");
+		ctx.drawImage(value, 0, 0);
+	}
+	/**
+	 * @param {OffscreenCanvas} value
+	 * @param {HTMLElement} element
+	 */
+	displayInDialog(value, element) {
+		let scale = Math.min(1, window.innerWidth*0.875/value.width, window.innerHeight*0.75/value.height);
+		let canvas = element.appendChild(document.createElement("canvas"));
+		canvas.setAttribute("style", `width: ${value.width*scale}px; height: ${value.height*scale}px; box-shadow: 0 0.125em 0.75em white;`);
+		canvas.width = value.width;
+		canvas.height = value.height;
+		let ctx = canvas.getContext('2d') ?? die("missing ctx");
 		ctx.drawImage(value, 0, 0);
 	}
 	getAppearance() {

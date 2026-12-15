@@ -14,11 +14,18 @@ class MediaType {
 	async save(value) {
 		throw new Error(`Cannot save values with base media type`);
 	}
+	/** @returns {string} */
+	getFileExtension() { throw new Error(`Cannot get file extension of base media type`); }
 	/**
 	 * @param {T} value
 	 * @param {HTMLCanvasElement} canvas
 	 */
 	async drawPreviewImage(value, canvas) {}
+	/**
+	 * @param {T} value
+	 * @param {HTMLElement} element
+	 */
+	displayInDialog(value, element) {}
 	getAppearance() {
 		return {
 			color: "#800",
@@ -217,7 +224,8 @@ class MediaOperatorInstance {
 					}
 					// open popup button
 					previewImg.nextElementSibling?.lastChild?.addEventListener("click", () => {
-						console.log("todo: display MediaValue in popup", v);
+						let d = new MediaValueDisplayDialog(v);
+						d.show();
 					});
 				});
 				// x button
@@ -395,7 +403,9 @@ class OpEditDialog extends CMCDialog {
 	 * @param {T & V} currentConfig
 	 */
 	constructor(operator, currentConfig) {
-		super(`Edit "${operator.element.mainContainer.querySelector("h4")?.innerText ?? operator.constructor.name}"`, "Close", "Save");
+		super(`Edit "${operator.element.mainContainer.querySelector("h4")?.innerText ?? operator.constructor.name}"`);
+		this.appendHeaderButton("Close", false, "close");
+		this.appendHeaderButton("Save", true, [this.doSave, "close"]);
 		this.operator = operator;
 		this.currentConfig = currentConfig;
 		/** @type {() => T} */
@@ -417,6 +427,30 @@ class OpEditDialog extends CMCDialog {
 			dialog.getNewConfig = buildFunc(dialog.content, currentConfig);
 			return dialog;
 		};
+	}
+}
+class MediaValueDisplayDialog extends CMCDialog {
+	/**
+	 * @param {MediaValue<?>} value
+	 */
+	constructor(value) {
+		super(`Preview`);
+		this.appendHeaderButton("Download", false, this.download);
+		this.appendHeaderButton("Done", true, "close");
+		this.value = value;
+		// setup content
+		this.content.setAttribute("style", "display: flex;");
+		this.value.type.displayInDialog(value.value, this.content);
+	}
+	download() {
+		this.value.saveAndHash().then((v) => {
+			let blob = BlobStore.get(v.valueHash);
+			let url = URL.createObjectURL(blob);
+			let a = document.createElement("a");
+			a.href = url;
+			a.download = "output." + v.type.getFileExtension();
+			a.click();
+		});
 	}
 }
 
