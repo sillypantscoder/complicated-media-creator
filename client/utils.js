@@ -311,7 +311,7 @@ class Progress {
 				window.open(URL.createObjectURL(blob), '_blank');
 			}
 			if (r instanceof MediaValue) {
-				r.type.save(r.value).then((blob) => window.open(URL.createObjectURL(blob), '_blank'));
+				window.open(URL.createObjectURL(r.value), '_blank');
 			}
 		});
 	}

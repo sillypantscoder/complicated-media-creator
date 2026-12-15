@@ -111,7 +111,7 @@ class MediaCreatorApp {
 		this.operator_serializers = [];
 		/** @type {((f: File) => Progress<MediaValue<?>>)[]} */
 		this.upload_handlers = [];
-		/** @type {Map<string, { new (...args: ?): MediaType<?>, fromJSON: (data: JSONValue) => MediaType<?> }>} */
+		/** @type {Map<string, { new (...args: ?): MediaType, fromJSON: (data: JSONValue) => MediaType }>} */
 		this.media_type_ids = new Map();
 		/** @type {JSONValue[]} */
 		this.undo_stack = [];
@@ -437,7 +437,7 @@ class MediaCreatorApp {
 		this.operator_serializers.push({ id, operator, serializeConfig, deserializeConfig });
 	}
 	/**
-	 * @param {MediaType<?>} type
+	 * @param {MediaType} type
 	 * @returns {string | null}
 	 */
 	getTypeIDOfMediaType(type) {
@@ -876,7 +876,7 @@ let mo_file = {
 	slowSetup: async (config) => ({ value: await config.valueHash.getParsedValue() }),
 	getInputs: (config) => [],
 	getOutputs: (config) => [
-		/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+		/** @type {MediaOperatorDefinedOutput<?>} */({
 			type: config.value.type,
 			exec: (inputs) => {
 				return Progress.instant(config.value);

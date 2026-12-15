@@ -1,31 +1,16 @@
-/** @template T */
 class MediaType {
-	/**
-	 * @param {Blob} blob
-	 * @returns {Promise<T>}
-	 */
-	async parse(blob) {
-		throw new Error(`Cannot parse values with base media type`);
-	}
-	/**
-	 * @param {T} value
-	 * @returns {Promise<Blob>}
-	 */
-	async save(value) {
-		throw new Error(`Cannot save values with base media type`);
-	}
 	/** @returns {string} */
 	getFileExtension() { throw new Error(`Cannot get file extension of base media type`); }
 	/**
-	 * @param {T} value
+	 * @param {Blob} value
 	 * @param {HTMLCanvasElement} canvas
 	 */
 	async drawPreviewImage(value, canvas) {}
 	/**
-	 * @param {T} value
+	 * @param {Blob} value
 	 * @param {HTMLElement} element
 	 */
-	displayInDialog(value, element) {}
+	async displayInDialog(value, element) {}
 	getAppearance() {
 		return {
 			color: "#800",
@@ -33,7 +18,7 @@ class MediaType {
 			text: "ERROR"
 		};
 	}
-	/** @param {MediaType<?>} other */
+	/** @param {MediaType} other */
 	equals(other) {
 		return false;
 	}
@@ -43,16 +28,16 @@ class MediaType {
 	}
 	/**
 	 * @param {JSONValue} data
-	 * @returns {MediaType<?>}
+	 * @returns {MediaType}
 	 */
 	static fromJSON(data) {
 		throw new Error(`Cannot save base media type to JSON`);
 	}
 }
-/** @template T */
+/** @template {MediaType} T */
 class MediaValueHash {
 	/**
-	 * @param {MediaType<T>} type
+	 * @param {T} type
 	 * @param {string} valueHash
 	 */
 	constructor(type, valueHash) {
@@ -65,12 +50,11 @@ class MediaValueHash {
 	}
 	async getParsedValue() {
 		let blob = BlobStore.get(this.valueHash);
-		let value = await this.type.parse(blob);
-		return new MediaValue(this.type, value);
+		return new MediaValue(this.type, blob);
 	}
 	/**
-	 * @template T
-	 * @param {MediaType<T>} type
+	 * @template {MediaType} T
+	 * @param {T} type
 	 * @param {Blob} blob
 	 * @returns {Promise<MediaValueHash<T>>}
 	 */
@@ -79,24 +63,23 @@ class MediaValueHash {
 		return new MediaValueHash(type, hash);
 	}
 }
-/** @template T */
+/** @template {MediaType} T */
 class MediaValue {
 	/**
-	 * @param {MediaType<T>} type
-	 * @param {T} value
+	 * @param {T} type
+	 * @param {Blob} value
 	 */
 	constructor(type, value) {
 		this.type = type;
 		this.value = value;
 	}
 	async saveAndHash() {
-		let blob = await this.type.save(this.value);
-		let hash = await BlobStore.save(blob);
+		let hash = await BlobStore.save(this.value);
 		return new MediaValueHash(this.type, hash);
 	}
 	/**
-	 * @template U
-	 * @param {MediaType<U>} targetType
+	 * @template {MediaType} U
+	 * @param {U} targetType
 	 * @returns {MediaValue<U>}
 	 */
 	cast(targetType) {
@@ -113,18 +96,18 @@ class MediaValue {
 	}
 }
 /**
- * @template T
- * @typedef {{ type: MediaType<T>, exec: (inputs: MediaValue<?>[]) => Progress<MediaValue<T>> }} MediaOperatorDefinedOutput
+ * @template {MediaType} T
+ * @typedef {{ type: T, exec: (inputs: MediaValue<?>[]) => Progress<MediaValue<T>> }} MediaOperatorDefinedOutput
  */
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType<?>[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType<?>) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
+ * @typedef {{ slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
  */
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ config: T, slowSetupStatus: true, rawSetupResult: V, fullConfig: T & V, inputTypes: MediaType<?>[], outputs: (MediaOperatorDefinedOutput<?> & { currentValue: MediaValueHash<?> | null, needsUpdate: boolean })[] }} CompleteMOIState
+ * @typedef {{ config: T, slowSetupStatus: true, rawSetupResult: V, fullConfig: T & V, inputTypes: MediaType[], outputs: (MediaOperatorDefinedOutput<?> & { currentValue: MediaValueHash<?> | null, needsUpdate: boolean })[] }} CompleteMOIState
  */
 /**
  * @template {Object} T Saved config type
@@ -319,7 +302,7 @@ class MediaOperatorInstance {
 	})(); return p; }
 	/**
 	 * @param {number | null} input
-	 * @param {MediaType<any>} newType
+	 * @param {MediaType} newType
 	 */
 	tryAdapt(input, newType) {
 		if (this.currentState.slowSetupStatus != true) return;

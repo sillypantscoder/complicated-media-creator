@@ -1,4 +1,3 @@
-/** @extends {MediaType<OffscreenCanvas>} */
 class ImageMediaType extends MediaType {
 	/**
 	 * @param {"RGB" | "RGBA" | "L"} mode
@@ -32,35 +31,32 @@ class ImageMediaType extends MediaType {
 		if (ctx != null) ctx.drawImage(image, 0, 0);
 		return canvas;
 	}
-	/** @param {OffscreenCanvas} value */
-	async save(value) {
-		let d = Date.now()
-		return value.convertToBlob({ type: "image/png" }).then((v) => (console.warn("encoding PNG took", Date.now()-d, "ms"), v));
-	}
 	getFileExtension() { return "png"; }
 	/**
-	 * @param {OffscreenCanvas} value
+	 * @param {Blob} value
 	 * @param {HTMLCanvasElement} canvas
 	 */
 	async drawPreviewImage(value, canvas) {
-		canvas.width = value.width;
-		canvas.height = value.height;
+		canvas.width = this.width;
+		canvas.height = this.height;
+		let img = await this.parse(value);
 		let ctx = canvas.getContext('2d');
 		if (ctx == null) throw new Error("missing context");
-		ctx.drawImage(value, 0, 0);
+		ctx.drawImage(img, 0, 0);
 	}
 	/**
-	 * @param {OffscreenCanvas} value
+	 * @param {Blob} value
 	 * @param {HTMLElement} element
 	 */
-	displayInDialog(value, element) {
-		let scale = Math.min(1, window.innerWidth*0.875/value.width, window.innerHeight*0.75/value.height);
+	async displayInDialog(value, element) {
+		let img = await this.parse(value);
+		let scale = Math.min(1, window.innerWidth*0.875/this.width, window.innerHeight*0.75/this.height);
 		let canvas = element.appendChild(document.createElement("canvas"));
-		canvas.setAttribute("style", `width: ${value.width*scale}px; height: ${value.height*scale}px; box-shadow: 0 0.125em 0.75em white;`);
-		canvas.width = value.width;
-		canvas.height = value.height;
+		canvas.setAttribute("style", `width: ${this.width*scale}px; height: ${this.height*scale}px; box-shadow: 0 0.125em 0.75em white;`);
+		canvas.width = this.width;
+		canvas.height = this.height;
 		let ctx = canvas.getContext('2d') ?? die("missing ctx");
-		ctx.drawImage(value, 0, 0);
+		ctx.drawImage(img, 0, 0);
 	}
 	getAppearance() {
 		return {
@@ -69,7 +65,7 @@ class ImageMediaType extends MediaType {
 			text: `${this.mode} ${this.width}x${this.height}`
 		};
 	}
-	/** @param {MediaType<?>} other */
+	/** @param {MediaType} other */
 	equals(other) {
 		if (other instanceof ImageMediaType) {
 			if (this.mode != other.mode) return false;
@@ -105,8 +101,8 @@ class ImageMediaType extends MediaType {
 			if (! ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)) throw new Error("Not an image file");
 			// load image
 			let type = new ImageMediaType("RGBA", 1, 1);
-			let value = await type.parse(f, true);
-			return new MediaValue(type, value);
+			let fixedBlob = await (await type.parse(f, true)).convertToBlob({ type: "image/png" });
+			return new MediaValue(type, fixedBlob);
 		})().then((v) => p.setResult(v));
 		return p;
 	});
@@ -118,18 +114,22 @@ class ImageMediaType extends MediaType {
 		},
 		getInputs: (config) => [],
 		getOutputs: (config) => [
-			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+			/** @type {MediaOperatorDefinedOutput<ImageMediaType>} */({
 				type: config.outType,
 				exec: (inputs) => {
-					// generate image
-					let newCanvas = new OffscreenCanvas(config.width, config.height);
-					let ctx = newCanvas.getContext('2d');
-					if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
-					ctx.fillStyle = `rgb(${config.r} ${config.g} ${config.b} / ${100 * (config.a ?? 255) / 255}%)`;
-					ctx.fillRect(0, 0, config.width, config.height);
-					// finish
-					let outputValue = new MediaValue(config.outType, newCanvas);
-					return Progress.instant(outputValue);
+					let p = new Progress();
+					(async () => {
+						// generate image
+						let newCanvas = new OffscreenCanvas(config.width, config.height);
+						let ctx = newCanvas.getContext('2d');
+						if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+						ctx.fillStyle = `rgb(${config.r} ${config.g} ${config.b} / ${100 * (config.a ?? 255) / 255}%)`;
+						ctx.fillRect(0, 0, config.width, config.height);
+						// finish
+						let blob = await newCanvas.convertToBlob({ type: "image/png" });
+						return new MediaValue(config.outType, blob);
+					})().then((v) => p.setResult(v));
+					return p;
 				}
 			})
 		],
@@ -212,18 +212,23 @@ class ImageMediaType extends MediaType {
 		slowSetup: async (config) => ({}),
 		getInputs: (config) => [config.inType],
 		getOutputs: (config) => [
-			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+			/** @type {MediaOperatorDefinedOutput<ImageMediaType>} */({
 				type: new ImageMediaType(config.inType.mode, config.width, config.height),
 				exec: (inputs) => {
-					let inputCanvas = inputs[0].cast(config.inType)
-					// resize the image
-					let newCanvas = new OffscreenCanvas(config.width, config.height);
-					let ctx = newCanvas.getContext('2d');
-					if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
-					ctx.drawImage(inputCanvas.value, 0, 0, config.width, config.height);
-					// finish
-					let outputValue = new MediaValue(new ImageMediaType(config.inType.mode, config.width, config.height), newCanvas);
-					return Progress.instant(outputValue);
+					let p = new Progress();
+					(async () => {
+						let inputBlob = inputs[0].cast(config.inType);
+						let inputCanvas = await inputBlob.type.parse(inputBlob.value);
+						// resize the image
+						let newCanvas = new OffscreenCanvas(config.width, config.height);
+						let ctx = newCanvas.getContext('2d');
+						if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+						ctx.drawImage(inputCanvas, 0, 0, config.width, config.height);
+						// finish
+						let blob = await newCanvas.convertToBlob({ type: "image/png" });
+						return new MediaValue(new ImageMediaType(config.inType.mode, config.width, config.height), blob);
+					})().then((v) => p.setResult(v));
+					return p;
 				}
 			})
 		],
@@ -278,20 +283,25 @@ class ImageMediaType extends MediaType {
 		slowSetup: async (config) => ({ inType: new ImageMediaType("RGBA", config.width, config.height) }),
 		getInputs: (config) => [config.inType],
 		getOutputs: (config) => [
-			/** @type {MediaOperatorDefinedOutput<OffscreenCanvas>} */({
+			/** @type {MediaOperatorDefinedOutput<ImageMediaType>} */({
 				type: new ImageMediaType("RGB", config.width, config.height),
 				exec: (inputs) => {
-					let inputCanvas = inputs[0].cast(config.inType)
-					// apply background
-					let newCanvas = new OffscreenCanvas(config.width, config.height);
-					let ctx = newCanvas.getContext('2d');
-					if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
-					ctx.fillStyle = Utils.colorRGBToHex(config);
-					ctx.fillRect(0, 0, config.width, config.height);
-					ctx.drawImage(inputCanvas.value, 0, 0);
-					// finish
-					let outputValue = new MediaValue(new ImageMediaType("RGB", config.width, config.height), newCanvas);
-					return Progress.instant(outputValue);
+					let p = new Progress();
+					(async () => {
+						let inputBlob = inputs[0].cast(config.inType);
+						let inputCanvas = await inputBlob.type.parse(inputBlob.value);
+						// apply background
+						let newCanvas = new OffscreenCanvas(config.width, config.height);
+						let ctx = newCanvas.getContext('2d');
+						if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+						ctx.fillStyle = Utils.colorRGBToHex(config);
+						ctx.fillRect(0, 0, config.width, config.height);
+						ctx.drawImage(inputCanvas, 0, 0);
+						// finish
+						let blob = await newCanvas.convertToBlob({ type: "image/png" });
+						return new MediaValue(new ImageMediaType("RGB", config.width, config.height), blob);
+					})().then((v) => p.setResult(v));
+					return p;
 				}
 			})
 		],
