@@ -11,7 +11,7 @@ class ImageMediaType extends MediaType {
 		this.height = height;
 	}
 	/** @param {Blob} blob */
-	async parse(blob, adjustSize = false) {
+	async loadImage(blob, adjustSize = false) {
 		let url = URL.createObjectURL(blob);
 		let image = new Image();
 		image.src = url;
@@ -39,7 +39,7 @@ class ImageMediaType extends MediaType {
 	async drawPreviewImage(value, canvas) {
 		canvas.width = this.width;
 		canvas.height = this.height;
-		let img = await this.parse(value);
+		let img = await this.loadImage(value);
 		let ctx = canvas.getContext('2d');
 		if (ctx == null) throw new Error("missing context");
 		ctx.drawImage(img, 0, 0);
@@ -49,7 +49,7 @@ class ImageMediaType extends MediaType {
 	 * @param {HTMLElement} element
 	 */
 	async displayInDialog(value, element) {
-		let img = await this.parse(value);
+		let img = await this.loadImage(value);
 		let scale = Math.min(1, window.innerWidth*0.875/this.width, window.innerHeight*0.75/this.height);
 		let canvas = element.appendChild(document.createElement("canvas"));
 		canvas.setAttribute("style", `width: ${this.width*scale}px; height: ${this.height*scale}px; box-shadow: 0 0.125em 0.75em white;`);
@@ -101,7 +101,7 @@ class ImageMediaType extends MediaType {
 			if (! ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)) throw new Error("Not an image file");
 			// load image
 			let type = new ImageMediaType("RGBA", 1, 1);
-			let fixedBlob = await (await type.parse(f, true)).convertToBlob({ type: "image/png" });
+			let fixedBlob = await (await type.loadImage(f, true)).convertToBlob({ type: "image/png" });
 			return new MediaValue(type, fixedBlob);
 		})().then((v) => p.setResult(v));
 		return p;
@@ -218,7 +218,7 @@ class ImageMediaType extends MediaType {
 					let p = new Progress();
 					(async () => {
 						let inputBlob = inputs[0].cast(config.inType);
-						let inputCanvas = await inputBlob.type.parse(inputBlob.value);
+						let inputCanvas = await inputBlob.type.loadImage(inputBlob.value);
 						// resize the image
 						let newCanvas = new OffscreenCanvas(config.width, config.height);
 						let ctx = newCanvas.getContext('2d');
@@ -278,6 +278,101 @@ class ImageMediaType extends MediaType {
 			height: clamp(d.height, 1)
 		}))
 	);
+	/**
+	 * @param {ImageMediaType} inType
+	 * @param {Rect} cropRect
+	 * @returns {{ isTransparentOutput: boolean }}
+	 */
+	function isTransparentOutput(inType, cropRect) {
+		let isCropRectInsideImage = cropRect.x >= 0 && cropRect.y >= 0 && cropRect.x+cropRect.w <= inType.width && cropRect.y+cropRect.h <= inType.height;
+		return { isTransparentOutput: !isCropRectInsideImage };
+	}
+	/** @type {MediaOperatorDefinition<{ inType: ImageMediaType, cropRect: Rect }, { isTransparentOutput: boolean }>} */
+	let mo_crop = {
+		slowSetup: async (config) => isTransparentOutput(config.inType, config.cropRect),
+		getInputs: (config) => [config.inType],
+		getOutputs: (config) => [
+			/** @type {MediaOperatorDefinedOutput<ImageMediaType>} */({
+				type: new ImageMediaType(config.isTransparentOutput ? "RGBA" : config.inType.mode, config.cropRect.w, config.cropRect.h),
+				exec: (inputs) => {
+					let p = new Progress();
+					(async () => {
+						let inputBlob = inputs[0].cast(config.inType);
+						let inputCanvas = await inputBlob.type.loadImage(inputBlob.value);
+						// crop the image
+						let newCanvas = new OffscreenCanvas(config.cropRect.w, config.cropRect.h);
+						let ctx = newCanvas.getContext('2d');
+						if (ctx == null) return Progress.instacrash("missing ctx", newCanvas);
+						ctx.drawImage(inputCanvas, -config.cropRect.x, -config.cropRect.y);
+						// finish
+						let blob = await newCanvas.convertToBlob({ type: "image/png" });
+						return new MediaValue(new ImageMediaType(config.isTransparentOutput ? "RGBA" : config.inType.mode, config.cropRect.w, config.cropRect.h), blob);
+					})().then((v) => p.setResult(v));
+					return p;
+				}
+			})
+		],
+		tryAdapt: (config, setupResult, input, newType) => newType instanceof ImageMediaType ? { config: { inType: newType, cropRect: config.cropRect }, setupResult: isTransparentOutput(newType, config.cropRect) } : { config, setupResult },
+		configEquals: (a, b) => a.inType.equals(b.inType) && a.cropRect.x == b.cropRect.x && a.cropRect.y == b.cropRect.y && a.cropRect.w == b.cropRect.w && a.cropRect.h == b.cropRect.h,
+		makePreviewElement: (config) => {
+			let e = document.createElement("div");
+			e.innerHTML = `<h4>Crop or Expand</h4><p>Position: ${config.cropRect.x}, ${config.cropRect.y}</p><p>Size: ${config.cropRect.w}x${config.cropRect.h}</p>`;
+			return e;
+		},
+		dialog: OpEditDialog.createProvider((element, currentConfig) => {
+			// Build content
+			element.appendChild(document.createElement("h4")).innerText = "Rect:";
+			let xy = element.appendChild(document.createElement("div"));
+				xy.appendChild(document.createTextNode("X: "));
+				let xInput = xy.appendChild(document.createElement("input"));
+					xInput.setAttribute("type", "number");
+					xInput.setAttribute("step", "1");
+					xInput.valueAsNumber = currentConfig.cropRect.x;
+				xy.appendChild(document.createTextNode(", Y: "));
+				let yInput = xy.appendChild(document.createElement("input"));
+					yInput.setAttribute("type", "number");
+					yInput.setAttribute("step", "1");
+					yInput.valueAsNumber = currentConfig.cropRect.y;
+			let wh = element.appendChild(document.createElement("div"));
+				wh.appendChild(document.createTextNode("W: "));
+				let wInput = wh.appendChild(document.createElement("input"));
+					wInput.setAttribute("type", "number");
+					wInput.setAttribute("min", "1");
+					wInput.setAttribute("step", "1");
+					wInput.valueAsNumber = currentConfig.cropRect.w;
+				wh.appendChild(document.createTextNode(", H: "));
+				let hInput = wh.appendChild(document.createElement("input"));
+					hInput.setAttribute("type", "number");
+					hInput.setAttribute("min", "1");
+					hInput.setAttribute("step", "1");
+					hInput.valueAsNumber = currentConfig.cropRect.h;
+			let h = element.appendChild(document.createElement("div"));
+				h.appendChild(document.createTextNode("Area outside the original image will be transparent"));
+			// New config provider
+			return () => ({
+				inType: currentConfig.inType,
+				cropRect: {
+					x: clamp(xInput.valueAsNumber, -Infinity),
+					y: clamp(yInput.valueAsNumber, -Infinity),
+					w: clamp(wInput.valueAsNumber, 1),
+					h: clamp(hInput.valueAsNumber, 1)
+				}
+			});
+		})
+	}
+	app.addPaletteItem({
+		config: { inType: new ImageMediaType("RGBA", 500, 500), cropRect: { x: 0, y: 0, w: 500, h: 500 } },
+		rawSetupResult: { isTransparentOutput: false },
+		operator: mo_crop
+	});
+	app.registerSerializer(
+		"crop", mo_crop,
+		(c) => ({ inType: c.inType.toJSON(), cropRect: c.cropRect }),
+		Utils.bindObj(["inType", "cropRect"], (d) => ({
+			inType: ImageMediaType.fromJSON(d.inType),
+			cropRect: Utils.parseRect(d.cropRect)
+		}))
+	);
 	/** @type {MediaOperatorDefinition<{ width: number, height: number, r: number, g: number, b: number }, { inType: ImageMediaType }>} */
 	let mo_background = {
 		slowSetup: async (config) => ({ inType: new ImageMediaType("RGBA", config.width, config.height) }),
@@ -289,7 +384,7 @@ class ImageMediaType extends MediaType {
 					let p = new Progress();
 					(async () => {
 						let inputBlob = inputs[0].cast(config.inType);
-						let inputCanvas = await inputBlob.type.parse(inputBlob.value);
+						let inputCanvas = await inputBlob.type.loadImage(inputBlob.value);
 						// apply background
 						let newCanvas = new OffscreenCanvas(config.width, config.height);
 						let ctx = newCanvas.getContext('2d');

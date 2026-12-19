@@ -105,6 +105,14 @@ class MediaCreatorApp {
 			console.error("MISSING BACKGROUND SVG");
 			return document.createElementNS("http://www.w3.org/2000/svg", "svg")
 		})();
+		this.viewport_x_indicator = this.backgroundSVG.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "path"));
+		this.viewport_x_indicator.setAttribute("fill", "none");
+		this.viewport_x_indicator.setAttribute("stroke", "#444");
+		this.viewport_x_indicator.setAttribute("stroke-width", "8");
+		this.viewport_y_indicator = this.backgroundSVG.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "path"));
+		this.viewport_y_indicator.setAttribute("fill", "none");
+		this.viewport_y_indicator.setAttribute("stroke", "#444");
+		this.viewport_y_indicator.setAttribute("stroke-width", "8");
 		/** @type {{ config: ?, rawSetupResult: ?, operator: MediaOperatorDefinition<?, ?> }[]} */
 		this.all_palette_items = [];
 		/** @type {OperatorSerializer<?, ?>[]} */
@@ -218,6 +226,9 @@ class MediaCreatorApp {
 	updateViewport() {
 		this.operators.forEach((v) => v.updateElementPos());
 		this.connections.forEach((v) => v.updateElement(this.viewport));
+		// origin indicators
+		this.viewport_x_indicator.setAttribute("d", `M ${this.viewport.x} 0 L ${this.viewport.x} ${window.innerHeight}`);
+		this.viewport_y_indicator.setAttribute("d", `M 0 ${this.viewport.y} L ${window.innerHeight} ${this.viewport.y}`);
 	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?>} srcOp

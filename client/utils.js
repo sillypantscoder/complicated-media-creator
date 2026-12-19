@@ -52,6 +52,19 @@ class Utils {
 		return "#" + rgb.r.toString(16).padStart(2, '0') + rgb.g.toString(16).padStart(2, '0') + rgb.b.toString(16).padStart(2, '0');
 	}
 	/**
+	 * @param {JSONValue} data
+	 * @returns {Rect}
+	 */
+	static parseRect(data) {
+		let r = Utils.obj(data, ["x", "y", "w", "h"]);
+		return {
+			x: clamp(r.x, -Infinity),
+			y: clamp(r.y, -Infinity),
+			w: clamp(r.w, 1),
+			h: clamp(r.h, 1)
+		};
+	}
+	/**
 	 * @param {{ x: number, y: number }} point
 	 * @param {{ x: number, y: number, width: number, height: number }} rect
 	 */
