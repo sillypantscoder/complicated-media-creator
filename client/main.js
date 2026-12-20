@@ -117,7 +117,7 @@ class MediaCreatorApp {
 		this.all_palette_items = [];
 		/** @type {OperatorSerializer<?, ?>[]} */
 		this.operator_serializers = [];
-		/** @type {((f: File) => Progress<MediaValue<?>>)[]} */
+		/** @type {((file: File, probeResult: null | { duration: number, streams: FFmpegStreamDef[] }) => Progress<MediaValue<?>> | null)[]} */
 		this.upload_handlers = [];
 		/** @type {Map<string, { new (...args: ?): MediaType, fromJSON: (data: JSONValue) => MediaType }>} */
 		this.media_type_ids = new Map();
@@ -171,12 +171,14 @@ class MediaCreatorApp {
 	}
 	/** @param {File} file */
 	async addFile(file) {
+		// probe with ffmpeg
+		let probeResult = await FFmpegAccessor.probe(file);
 		// attempt to parse
 		let decodedValue = await Promise.any(this.upload_handlers.map((h) => new Promise((/** @type {(value: MediaValue<?>) => void} */ resolve, reject) => {
-			let p = h(file);
+			let p = h(file, probeResult);
+			if (p == null) return reject();
 			p.then(resolve);
 			p.onCrash.push(reject);
-			return p;
 		})));
 		let valueHash = await decodedValue.saveAndHash();
 		// add to scene

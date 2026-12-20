@@ -51,6 +51,21 @@ class Utils {
 	static colorRGBToHex(rgb) {
 		return "#" + rgb.r.toString(16).padStart(2, '0') + rgb.g.toString(16).padStart(2, '0') + rgb.b.toString(16).padStart(2, '0');
 	}
+	/** @param {number} duration */
+	static formatDuration(duration) {
+		if (duration < 3600) {
+			let m = Math.floor(duration / 60);
+			let s = duration % 60;
+			if (s % 1 == 0) return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+			else return `${m.toString().padStart(2, '0')}:${Math.floor(s).toString().padStart(2, '0')}.${(s%1).toFixed(2).substring(2)}`;
+		} else {
+			let h = Math.floor(duration / 3600);
+			let m = Math.floor(duration / 60) % 60;
+			let s = duration % 60;
+			if (s % 1 == 0) return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+			else return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${Math.floor(s).toString().padStart(2, '0')}.${(s%1).toFixed(2).substring(2)}`;
+		}
+	}
 	/**
 	 * @param {JSONValue} data
 	 * @returns {Rect}
@@ -364,5 +379,113 @@ class CMCDialog {
 	close() {
 		this.parentElement.close();
 		this.parentElement.remove();
+	}
+}
+
+class FFmpegAccessor {
+	static FFMPEG = (() => {
+		var f = FFmpeg.create()
+		f.on("log", (e) => {
+			console.log(e.type, e.message)
+		})
+		return f;
+	})();
+	static LOCK = (() => {
+		var lock = Promise.resolve()
+		/** @type {(() => void) | null} */
+		var resolver = null
+		return {
+			acquire: async () => {
+				await lock;
+				await new Promise(function loop(resolve) { if (FFmpegAccessor.FFMPEG.loaded) resolve(0); else requestAnimationFrame(loop.bind(null, resolve)); });
+				lock = new Promise((resolve) => resolver = resolve)
+			},
+			unlock: () => {
+				if (resolver == null) throw new Error("Lock is already unlocked")
+				resolver()
+				resolver = null;
+			}
+		}
+	})();
+	/**
+	 * @param {(time: number) => void} callback
+	 * @returns {() => void} Function that removes the callback
+	 */
+	static addProgressCallback(callback) {
+		var func = (/** @type {{ message: string }} */ e) => {
+			if (e.message.startsWith("frame=")) {
+				var timeData = e.message.split(" ").filter((v) => v.startsWith("time="))
+				if (timeData.length > 0) {
+					var time = timeData[0].split("=")[1].split(":").map(Number).reduce((a, b) => (60*a)+b)
+					callback(time)
+				}
+			}
+		}
+		this.FFMPEG.on("log", func);
+		return () => this.FFMPEG.off("log", func);
+	}
+	/**
+	 * @typedef {{ globalIndex: number, streamIndex: number, type: "video", width: number, height: number, framerate: number } | { globalIndex: number, streamIndex: number, type: "audio", channels: number, layout_name: string }} FFmpegStreamDef
+	 * @param {Blob} blob
+	 */
+	static async probe(blob) {
+		await this.LOCK.acquire();
+		// probe the file
+		this.FFMPEG.writeFile("/probe", new Uint8Array(await blob.arrayBuffer()));
+		await this.FFMPEG.ffprobe(["-show_entries", "format=duration", "-of", "json", "/probe", "-o", "/probe1.txt"]);
+		var duration = Number(JSON.parse(new TextDecoder().decode(await this.FFMPEG.readFile("/probe1.txt"))).format?.duration);
+		await this.FFMPEG.deleteFile("/probe1.txt");
+		if (Number.isNaN(duration)) return (this.LOCK.unlock(), null);
+		await this.FFMPEG.ffprobe(["-show_entries", "stream=index,codec_type,width,height,r_frame_rate,channels,channel_layout,channel_layout:stream_disposition", "-of", "json", "/probe", "-o", "/probe2.txt"]);
+		var probe2Output = JSON.parse(new TextDecoder().decode(await this.FFMPEG.readFile("/probe2.txt"))).streams;
+		await this.FFMPEG.deleteFile("/probe2.txt");
+		await this.FFMPEG.deleteFile("/probe");
+		// Parse stream list
+		/** @type {FFmpegStreamDef[]} */
+		var streams = []
+		/** @type {Map<string, number>} */
+		var streamIndexes = new Map();
+		for (let stream of probe2Output) {
+			let globalIndex = Number(stream.index);
+			let type = stream.codec_type;
+			let streamIndex = (streamIndexes.get(type) ?? -1) + 1; streamIndexes.set(type, streamIndex);
+			if (type == "video") {
+				if (stream.disposition.attached_pic == 1) continue;
+				let width = Number(stream.width);
+				let height = Number(stream.height);
+				let framerate = Math.round(Number(stream.r_frame_rate.split("/")[0]) / Number(stream.r_frame_rate.split("/")[1]));
+				streams.push({ globalIndex, streamIndex, type, width, height, framerate });
+			} else if (type == "audio") {
+				let channels = Number(stream.channels);
+				let layout_name = stream.channel_layout;
+				streams.push({ globalIndex, streamIndex, type, channels, layout_name })
+			} else {
+				console.warn("Unknown stream type:", type)
+			}
+		}
+		this.LOCK.unlock();
+		return { duration, streams };
+	}
+	/**
+	 * @param {Blob} blob
+	 * @param {{ type: "audio" | "video", streamIndex: number }} stream
+	 * @param {(time: number) => void} onProgress
+	 */
+	static async extractOneStream(blob, stream, onProgress) {
+		await this.LOCK.acquire();
+		// listen for progress events
+		let removeCallback = this.addProgressCallback(onProgress);
+		// call ffmpeg
+		await this.FFMPEG.writeFile("/to_extract", new Uint8Array(await blob.arrayBuffer()));
+		let outputFilename = `/output.${{ "audio": "mp3", "video": "mp4" }[stream.type]}`;
+		await this.FFMPEG.exec(["-i", "/to_extract", "-map", `0:${stream.type[0]}:${stream.streamIndex}`, outputFilename]);
+		// get file + cleanup
+		let resultFile = new Blob([await this.FFMPEG.readFile(outputFilename)], { type: { "audio": "audio/mpeg", "video": "video/mp4" }[stream.type] });
+		await this.FFMPEG.deleteFile("/to_extract");
+		await this.FFMPEG.deleteFile(outputFilename);
+		// finish
+		removeCallback();
+		this.LOCK.unlock();
+		return resultFile;
 	}
 }

@@ -40,6 +40,7 @@ class ImageMediaType extends MediaType {
 		canvas.width = this.width;
 		canvas.height = this.height;
 		let img = await this.loadImage(value);
+		// draw to canvas
 		let ctx = canvas.getContext('2d');
 		if (ctx == null) throw new Error("missing context");
 		ctx.drawImage(img, 0, 0);
@@ -94,16 +95,17 @@ class ImageMediaType extends MediaType {
 
 (() => {
 	app.media_type_ids.set("image", ImageMediaType);
-	app.upload_handlers.push((f) => {
+	app.upload_handlers.push((file, probeResult) => {
+		// check file type
+		if (! ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(file.type)) return null;
+		// start loading image
 		let p = new Progress();
 		(async () => {
-			// check file type
-			if (! ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(f.type)) throw new Error("Not an image file");
 			// load image
 			let type = new ImageMediaType("RGBA", 1, 1);
-			let fixedBlob = await (await type.loadImage(f, true)).convertToBlob({ type: "image/png" });
+			let fixedBlob = await (await type.loadImage(file, true)).convertToBlob({ type: "image/png" });
 			return new MediaValue(type, fixedBlob);
-		})().then((v) => p.setResult(v));
+		})().then((v) => p.setResult(v), (e) => p.crash(e, { file, probeResult }));
 		return p;
 	});
 	/** @type {MediaOperatorDefinition<{ r: number, g: number, b: number, a: number | null, width: number, height: number }, { outType: ImageMediaType }>} */
