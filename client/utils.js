@@ -428,7 +428,7 @@ class FFmpegAccessor {
 	 * @typedef {{ globalIndex: number, streamIndex: number, type: "video", width: number, height: number, framerate: number } | { globalIndex: number, streamIndex: number, type: "audio", channels: number, layout_name: string }} FFmpegStreamDef
 	 * @param {Blob} blob
 	 */
-	static async probe(blob) {
+	static async do_probe(blob) {
 		await this.LOCK.acquire();
 		// probe the file
 		this.FFMPEG.writeFile("/probe", new Uint8Array(await blob.arrayBuffer()));
@@ -471,7 +471,7 @@ class FFmpegAccessor {
 	 * @param {{ type: "audio" | "video", streamIndex: number }} stream
 	 * @param {(time: number) => void} onProgress
 	 */
-	static async extractOneStream(blob, stream, onProgress) {
+	static async do_extractOneStream(blob, stream, onProgress) {
 		await this.LOCK.acquire();
 		// listen for progress events
 		let removeCallback = this.addProgressCallback(onProgress);
@@ -483,6 +483,31 @@ class FFmpegAccessor {
 		let resultFile = new Blob([await this.FFMPEG.readFile(outputFilename)], { type: { "audio": "audio/mpeg", "video": "video/mp4" }[stream.type] });
 		await this.FFMPEG.deleteFile("/to_extract");
 		await this.FFMPEG.deleteFile(outputFilename);
+		// finish
+		removeCallback();
+		this.LOCK.unlock();
+		return resultFile;
+	}
+	/**
+	 * @param {Blob[]} images
+	 * @param {number} inputFramerate
+	 * @param {number} outputFramerate
+	 * @param {(time: number) => void} onProgress
+	 */
+	static async do_videoFromImages(images, inputFramerate, outputFramerate, onProgress) {
+		await this.LOCK.acquire();
+		// listen for progress events
+		let removeCallback = this.addProgressCallback(onProgress);
+		// write files
+		let imageIDLen = images.length.toString().length;
+		let imageFiles = images.map((v, i) => "/to_combine_" + i.toString().padStart(imageIDLen, '0') + ".png");
+		for (let i = 0; i < images.length; i++) await this.FFMPEG.writeFile(imageFiles[i], new Uint8Array(await images[i].arrayBuffer()));
+		// call ffmpeg
+		await this.FFMPEG.exec(["-framerate", inputFramerate.toString(), "-i", `/to_combine_%${imageIDLen.toString().padStart(2, '0')}d.png`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", outputFramerate.toString(), "/output.mp4"]);
+		// get result + cleanup
+		let resultFile = new Blob([await this.FFMPEG.readFile("/output.mp4")], { type: "video/mp4" });
+		for (let i = 0; i < images.length; i++) await this.FFMPEG.deleteFile(imageFiles[i]);
+		await this.FFMPEG.deleteFile("/output.mp4");
 		// finish
 		removeCallback();
 		this.LOCK.unlock();

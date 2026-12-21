@@ -172,7 +172,7 @@ class MediaCreatorApp {
 	/** @param {File} file */
 	async addFile(file) {
 		// probe with ffmpeg
-		let probeResult = await FFmpegAccessor.probe(file);
+		let probeResult = await FFmpegAccessor.do_probe(file);
 		// attempt to parse
 		let decodedValue = await Promise.any(this.upload_handlers.map((h) => new Promise((/** @type {(value: MediaValue<?>) => void} */ resolve, reject) => {
 			let p = h(file, probeResult);
