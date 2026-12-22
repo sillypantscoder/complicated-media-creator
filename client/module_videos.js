@@ -212,7 +212,72 @@ class VideoMediaType extends MediaType {
 			height: clamp(d.height, 1),
 			frames: clamp(d.frames, 1),
 			inputFramerate: Math.max(Number(d.inputFramerate), 0),
-			outputFramerate: clamp(d.outputFramerate, 0, Infinity, Number(d.inputFramerate))
+			outputFramerate: clamp(d.outputFramerate, 0)
+		}))
+	);
+	/** @type {MediaOperatorDefinition<{ inType: VideoMediaType, width: number, height: number }, {}>} */
+	let mo_video_resize = {
+		slowSetup: async (config) => ({}),
+		getInputs: (config) => [config.inType],
+		getOutputs: (config) => [
+			/** @type {MediaOperatorDefinedOutput<VideoMediaType>} */({
+				type: new VideoMediaType(config.width, config.height, config.inType.framerate, config.inType.duration),
+				exec: (inputs) => {
+					let inputBlob = inputs[0].cast(config.inType).value;
+					// make video
+					let p = new Progress();
+					FFmpegAccessor.do_resizeVideo(inputBlob, config.width, config.height, (time) => p.setProgress(time/config.inType.duration)).then((resultBlob) => {
+						let outType = new VideoMediaType(config.width, config.height, config.inType.framerate, config.inType.duration);
+						p.setResult(new MediaValue(outType, resultBlob));
+					});
+					return p;
+				}
+			})
+		],
+		tryAdapt: (config, setupResult, input, newType) => newType instanceof VideoMediaType ? { config: { inType: newType, width: config.width, height: config.height }, setupResult } : { config, setupResult },
+		configEquals: (a, b) => a.inType.equals(b.inType) && a.width == b.width && a.height == b.height,
+		makePreviewElement: (config) => {
+			let e = document.createElement("div");
+			e.innerHTML = `<h4>Resize</h4><p>to ${config.width}x${config.height}</p>`;
+			return e;
+		},
+		dialog: OpEditDialog.createProvider((element, currentConfig) => {
+			// Build content
+			element.appendChild(document.createElement("h4")).innerText = "New Size:";
+			let w = element.appendChild(document.createElement("div"));
+				w.appendChild(document.createTextNode("Width: "));
+				let widthInput = w.appendChild(document.createElement("input"));
+					widthInput.setAttribute("type", "number");
+					widthInput.setAttribute("min", "1");
+					widthInput.setAttribute("step", "1");
+					widthInput.valueAsNumber = currentConfig.width;
+			let h = element.appendChild(document.createElement("div"));
+				h.appendChild(document.createTextNode("Height: "));
+				let heightInput = h.appendChild(document.createElement("input"));
+					heightInput.setAttribute("type", "number");
+					heightInput.setAttribute("min", "1");
+					heightInput.setAttribute("step", "1");
+					heightInput.valueAsNumber = currentConfig.height;
+			// New config provider
+			return () => ({
+				inType: currentConfig.inType,
+				width: clamp(widthInput.valueAsNumber, 1),
+				height: clamp(heightInput.valueAsNumber, 1)
+			});
+		})
+	}
+	app.addPaletteItem({
+		config: { inType: new VideoMediaType(500, 500, 60, 10), width: 1920, height: 1080 },
+		rawSetupResult: {},
+		operator: mo_video_resize
+	});
+	app.registerSerializer(
+		"video_resize", mo_video_resize,
+		(c) => ({ inType: c.inType.toJSON(), width: c.width, height: c.height }),
+		Utils.bindObj(["inType", "width", "height"], (d) => ({
+			inType: VideoMediaType.fromJSON(d.inType),
+			width: clamp(d.width, 1),
+			height: clamp(d.height, 1)
 		}))
 	);
 })();

@@ -210,7 +210,7 @@ class ImageMediaType extends MediaType {
 		}))
 	);
 	/** @type {MediaOperatorDefinition<{ inType: ImageMediaType, width: number, height: number }, {}>} */
-	let mo_resize = {
+	let mo_img_resize = {
 		slowSetup: async (config) => ({}),
 		getInputs: (config) => [config.inType],
 		getOutputs: (config) => [
@@ -269,10 +269,10 @@ class ImageMediaType extends MediaType {
 	app.addPaletteItem({
 		config: { inType: new ImageMediaType("RGBA", 500, 500), width: 1920, height: 1080 },
 		rawSetupResult: {},
-		operator: mo_resize
+		operator: mo_img_resize
 	});
 	app.registerSerializer(
-		"resize", mo_resize,
+		"img_resize", mo_img_resize,
 		(c) => ({ inType: c.inType.toJSON(), width: c.width, height: c.height }),
 		Utils.bindObj(["inType", "width", "height"], (d) => ({
 			inType: ImageMediaType.fromJSON(d.inType),

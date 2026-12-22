@@ -56,14 +56,14 @@ class Utils {
 		if (duration < 3600) {
 			let m = Math.floor(duration / 60);
 			let s = duration % 60;
-			if (s % 1 == 0) return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-			else return `${m.toString().padStart(2, '0')}:${Math.floor(s).toString().padStart(2, '0')}.${(s%1).toFixed(2).substring(2)}`;
+			if (s % 1 == 0) return `${m}:${s.toString().padStart(2, '0')}`;
+			else return `${m}:${Math.floor(s).toString().padStart(2, '0')}.${(s%1).toFixed(2).substring(2)}`;
 		} else {
 			let h = Math.floor(duration / 3600);
 			let m = Math.floor(duration / 60) % 60;
 			let s = duration % 60;
-			if (s % 1 == 0) return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-			else return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${Math.floor(s).toString().padStart(2, '0')}.${(s%1).toFixed(2).substring(2)}`;
+			if (s % 1 == 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+			else return `${h}:${m.toString().padStart(2, '0')}:${Math.floor(s).toString().padStart(2, '0')}.${(s%1).toFixed(2).substring(2)}`;
 		}
 	}
 	/**
@@ -507,6 +507,29 @@ class FFmpegAccessor {
 		// get result + cleanup
 		let resultFile = new Blob([await this.FFMPEG.readFile("/output.mp4")], { type: "video/mp4" });
 		for (let i = 0; i < images.length; i++) await this.FFMPEG.deleteFile(imageFiles[i]);
+		await this.FFMPEG.deleteFile("/output.mp4");
+		// finish
+		removeCallback();
+		this.LOCK.unlock();
+		return resultFile;
+	}
+	/**
+	 * @param {Blob} video
+	 * @param {number} width
+	 * @param {number} height
+	 * @param {(time: number) => void} onProgress
+	 */
+	static async do_resizeVideo(video, width, height, onProgress) {
+		await this.LOCK.acquire();
+		// listen for progress events
+		let removeCallback = this.addProgressCallback(onProgress);
+		// call ffmpeg
+		await this.FFMPEG.writeFile("/to_resize.mp4", new Uint8Array(await video.arrayBuffer()));
+		// ffmpeg -i input.mp4 -vf "scale=${width}:${height}" output.mp4
+		await this.FFMPEG.exec(["-i", "/to_resize.mp4", "-vf", `scale=${width}:${height}`, "-c:a", "copy", "/output.mp4"]);
+		// get result + cleanup
+		let resultFile = new Blob([await this.FFMPEG.readFile("/output.mp4")], { type: "video/mp4" });
+		await this.FFMPEG.deleteFile("/to_resize.mp4");
 		await this.FFMPEG.deleteFile("/output.mp4");
 		// finish
 		removeCallback();

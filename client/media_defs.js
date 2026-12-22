@@ -166,7 +166,7 @@ class MediaOperatorInstance {
 			// make element for this input
 			let a = input.getAppearance();
 			let e = this.element.inputContainer.appendChild(document.createElement("div"));
-			e.setAttribute("style", `border-top-left-radius: 0.5em; border-top-right-radius: 0.5em; background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em; text-align: center;`);
+			e.setAttribute("style", `border-top-left-radius: 0.5em; border-top-right-radius: 0.5em; background: ${a.color}; color: ${a.whiteText ? "white" : "black"};`);
 			e.textContent = a.text;
 		}
 	}
