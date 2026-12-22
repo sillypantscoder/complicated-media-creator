@@ -95,41 +95,365 @@ class MediaValue {
 		return (await hash1).valueHash == (await hash2).valueHash;
 	}
 }
+
+
+/** @template {MediaType[]} T */
+class OperatorInputConfig {
+	/** @param {MediaCreatorApp} app */
+	constructor(app) {
+		this.app = app;
+	}
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @returns {OperatorInputConfig<T>}
+	 */
+	duplicate(app) { throw new Error(`Cannot duplicate base input configuration`); }
+	/** @returns {{ [K in keyof T]: T[K] }} */
+	getInputTypes() { throw new Error(`Cannot get inputs of base input configuration`); }
+	/**
+	 * @param {MediaValue<?>[]} inputs
+	 * @returns {{ [K in keyof T]: MediaValue<T[K]> }}
+	 */
+	parseInputs(inputs) { throw new Error(`Cannot parse inputs with base input configuration`); }
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" } | { type: "accept", index: number } | { type: "insertInput", index: number }}
+	 */
+	tryAttachAnywhere(inputsConnected, targetType) { throw new Error(`Cannot attach input to base input configuration`); }
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {number} targetIdx
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" | "accept" } | { type: "insertInput", index: number }}
+	 */
+	tryAttachHere(inputsConnected, targetIdx, targetType) { throw new Error(`Cannot attach input to base input configuration`); }
+	/**
+	 * @param {number} targetIdx
+	 * @returns {{ type: "ignore" } | { type: "removeInput", index: number }}
+	 */
+	afterDetach(targetIdx) { throw new Error(`Cannot detach input from base input configuration`); }
+	/** @returns {JSONValue} */
+	toJSON() { throw new Error(`Cannot save base input configuration`); }
+	/** @param {JSONValue} data */
+	fromJSON(data) { throw new Error(`Cannot load base input configuration`); }
+}
+/** @extends {OperatorInputConfig<[]>} */
+class NoInputConfig extends OperatorInputConfig {
+	/** @param {MediaCreatorApp} app */
+	constructor(app) {
+		super(app);
+	}
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @returns {NoInputConfig}
+	 */
+	duplicate(app) { return new NoInputConfig(app); }
+	/** @returns {[]} */
+	getInputTypes() { return []; }
+	/**
+	 * @param {MediaValue<?>[]} inputs
+	 * @returns {[]}
+	 */
+	parseInputs(inputs) { return []; }
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" } | { type: "accept", index: number } | { type: "insertInput", index: number }}
+	 */
+	tryAttachAnywhere(inputsConnected, targetType) { return { type: "fail" }; }
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {number} targetIdx
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" | "accept" } | { type: "insertInput", index: number }}
+	 */
+	tryAttachHere(inputsConnected, targetIdx, targetType) { return { type: "fail" }; }
+	/**
+	 * @param {number} targetIdx
+	 * @returns {{ type: "ignore" } | { type: "removeInput", index: number }}
+	 */
+	afterDetach(targetIdx) { return { type: "ignore" }; }
+	/** @returns {null} */
+	toJSON() {
+		return null;
+	}
+	/** @param {JSONValue} data */
+	fromJSON(data) {}
+}
+/**
+ * @template {MediaType[]} T
+ * @extends {OperatorInputConfig<T>}
+ */
+class ExactSequenceInputConfig extends OperatorInputConfig {
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @param {{ [K in keyof T]: { type: T[K], matcher: (type: T[K]) => boolean } }} inputs
+	 */
+	constructor(app, inputs) {
+		super(app);
+		this.inputs = inputs;
+	}
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @returns {ExactSequenceInputConfig<T>}
+	 */
+	// @ts-ignore
+	duplicate(app) { return new ExactSequenceInputConfig(app, this.inputs.map((v) => ({ type: v.type, matcher: v.matcher }))); }
+	/** @returns {T} */
+	getInputTypes() {
+		// @ts-ignore
+		return this.inputs.map((v) => v.type);
+	}
+	/**
+	 * @param {MediaValue<?>[]} inputs
+	 * @returns {{ [K in keyof T]: MediaValue<T[K]>; }}
+	 */
+	parseInputs(inputs) {
+		// @ts-ignore
+		return inputs.map((v, i) => {
+			let t = v.cast(this.inputs[i].type);
+			return t;
+		});
+	}
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" } | { type: "accept", index: number } | { type: "insertInput", index: number }}
+	 */
+	tryAttachAnywhere(inputsConnected, targetType) {
+		// find best place to attach
+		/** @type {null | { index: number, needsAdapt: boolean, needsReplace: boolean }} */
+		let bestResult = null;
+		/** @param {null | { index: number, needsAdapt: boolean, needsReplace: boolean }} result */
+		function getScore(result) { return result == null ? -1 : ((result.needsAdapt ? 1 : 0) + (result.needsReplace ? 2 : 0)); }
+		for (let i = this.inputs.length-1; i >= 0; i--) {
+			// check whether adapting is necessary
+			if (this.inputs[i].type.equals(targetType)) {
+				let r = { index: i, needsAdapt: false, needsReplace: inputsConnected[i] };
+				if (getScore(r) > getScore(bestResult)) bestResult = r;
+			} else if (this.inputs[i].matcher(targetType)) {
+				let r = { index: i, needsAdapt: true, needsReplace: inputsConnected[i] };
+				if (getScore(r) > getScore(bestResult)) bestResult = r;
+			}
+		}
+		if (bestResult == null) return { type: "fail" };
+		else return { type: "accept", index: bestResult.index }
+	}
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {number} targetIdx
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" | "accept" } | { type: "insertInput", index: number }}
+	 */
+	tryAttachHere(inputsConnected, targetIdx, targetType) {
+		// check to see if this input can accept this type
+		let isValid = this.inputs[targetIdx].matcher(targetType);
+		if (isValid) {
+			this.inputs[targetIdx].type = targetType;
+			return { type: "accept" };
+		} else return { type: "fail" };
+	}
+	/**
+	 * @param {number} targetIdx
+	 * @returns {{ type: "ignore" } | { type: "removeInput", index: number }}
+	 */
+	afterDetach(targetIdx) {
+		return { type: "ignore" };
+	}
+	/** @returns {{ type: string, typeConfig: JSONValue }[]} */
+	toJSON() {
+		return this.inputs.map((v) => {
+			return { type: this.app.getTypeIDOfMediaType(v.type) ?? die("Can't save media type"), typeConfig: v.type.toJSON() };
+		});
+	}
+	/** @param {JSONValue} data */
+	fromJSON(data) {
+		if (! (data instanceof Array)) die("Not a list: " + JSON.stringify(data));
+		data.forEach((v, i) => {
+			let data = Utils.obj(v, ["type", "typeConfig"]);
+			let typeClass = this.app.media_type_ids.get(String(data.type)) ?? die("Can't find media type with id: " + JSON.stringify(data.type));
+			let type = typeClass.fromJSON(data.typeConfig);
+			this.inputs[i].type = type;
+		});
+	}
+}
 /**
  * @template {MediaType} T
- * @typedef {{ type: T, exec: (inputs: MediaValue<?>[]) => Progress<MediaValue<T>> }} MediaOperatorDefinedOutput
+ * @extends {OperatorInputConfig<T[]>}
+ */
+class SimilarArrayInputConfig extends OperatorInputConfig {
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @param {T[]} initialTypes
+	 * @param {(newType: MediaType) => newType is T} typeMatcher
+	 * @param {(previousTypes: T[], newType: T) => boolean} valueMatcher
+	 */
+	constructor(app, initialTypes, typeMatcher, valueMatcher) {
+		super(app);
+		this.types = initialTypes;
+		this.typeMatcher = typeMatcher;
+		this.valueMatcher = valueMatcher;
+	}
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @returns {SimilarArrayInputConfig<T>}
+	 */
+	duplicate(app) { return new SimilarArrayInputConfig(app, [...this.types], this.typeMatcher, this.valueMatcher); }
+	/** @returns {T[]} */
+	getInputTypes() { return this.types; }
+	/**
+	 * @param {MediaValue<?>[]} inputs
+	 * @returns {MediaValue<T>[]}
+	 */
+	parseInputs(inputs) {
+		return inputs.map((v, i) => {
+			let t = v.cast(this.types[i]);
+			return t;
+		});
+	}
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" } | { type: "accept", index: number } | { type: "insertInput", index: number }}
+	 */
+	tryAttachAnywhere(inputsConnected, targetType) {
+		if (this.typeMatcher(targetType)) {
+			// attempt to add to the list
+			if (this.valueMatcher([...this.types], targetType)) {
+				this.types.push(targetType);
+				return { type: "insertInput", index: this.types.length-1 };
+			}
+		}
+		return { type: "fail" };
+	}
+	/**
+	 * @param {boolean[]} inputsConnected
+	 * @param {number} targetIdx
+	 * @param {MediaType} targetType
+	 * @returns {{ type: "fail" | "accept" } | { type: "insertInput", index: number }}
+	 */
+	tryAttachHere(inputsConnected, targetIdx, targetType) {
+		if (this.typeMatcher(targetType)) {
+			// attempt to set type here
+			let otherTypes = [...this.types.filter((v, i) => i != targetIdx)];
+			if (otherTypes.length == 0 || this.valueMatcher(otherTypes, targetType)) {
+				this.types[targetIdx] = targetType;
+				return { type: "accept" };
+			}
+		}
+		return { type: "fail" };
+	}
+	/**
+	 * @param {number} targetIdx
+	 * @returns {{ type: "ignore" } | { type: "removeInput", index: number }}
+	 */
+	afterDetach(targetIdx) {
+		if (this.types.length <= 1) return { type: "ignore" };
+		this.types.splice(targetIdx, 1);
+		return { type: "removeInput", index: targetIdx };
+	}
+	/** @returns {{ type: string, typeConfig: JSONValue }[]} */
+	toJSON() {
+		return this.types.map((v) => {
+			return { type: this.app.getTypeIDOfMediaType(v) ?? die("Can't save media type"), typeConfig: v.toJSON() };
+		});
+	}
+	/** @param {JSONValue} data */
+	fromJSON(data) {
+		if (! (data instanceof Array)) die("Not a list: " + JSON.stringify(data));
+		this.types = [];
+		data.forEach((v, i) => {
+			let data = Utils.obj(v, ["type", "typeConfig"]);
+			let typeClass = this.app.media_type_ids.get(String(data.type)) ?? die("Can't find media type with id: " + JSON.stringify(data.type));
+			let type = typeClass.fromJSON(data.typeConfig);
+			if (! this.typeMatcher(type)) die("Wrong media type in SimilarArrayInputConfig: " + JSON.stringify(v));
+			this.types.push(type);
+		});
+	}
+}
+
+
+/**
+ * @template {MediaType} T
+ * @template {MediaType[]} I Parsed input type
+ * @typedef {{ type: T, exec: (inputs: { [K in keyof I]: MediaValue<I[K]> }) => Progress<Blob> }} MediaOperatorDefinedOutput
+ */
+/**
+ * @template {MediaType} T
+ * @template {MediaType[]} I Parsed input type
+ * @typedef {MediaOperatorDefinedOutput<T, I> & { currentValue: null | MediaValueHash<T>, needsUpdate: boolean }} MediaOperatorInstancedOutput
  */
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ slowSetup: (config: T) => Promise<V>, getInputs: (config: T & V) => MediaType[], getOutputs: (config: T & V) => MediaOperatorDefinedOutput<?>[], tryAdapt: (config: T, setupResult: V, input: number | null, newType: MediaType) => { config: T, setupResult: V }, configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
+ * @template {MediaType[]} I Operator input types
+ * @typedef {{ inputConfig: OperatorInputConfig<I>, setup: (config: T, inputTypes: I) => V, getOutputs: (config: T & V, inputTypes: I) => MediaOperatorDefinedOutput<?, I>[], configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V, I>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
  */
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ config: T, slowSetupStatus: true, rawSetupResult: V, fullConfig: T & V, inputTypes: MediaType[], outputs: (MediaOperatorDefinedOutput<?> & { currentValue: MediaValueHash<?> | null, needsUpdate: boolean })[] }} CompleteMOIState
+ * @template {MediaType[]} I Operator input types
+ * @typedef {{ config: T, inputs: OperatorInputConfig<I>, slowSetupStatus: true, rawSetupResult: V, fullConfig: T & V, outputs: (MediaOperatorDefinedOutput<?, I> & { currentValue: MediaValueHash<?> | null, needsUpdate: boolean })[] }} CompleteMOIState
  */
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
+ * @template {MediaType[]} I Operator input types
  */
 class MediaOperatorInstance {
 	/**
 	 * @param {MediaCreatorApp} app
 	 * @param {{ x: number, y: number }} pos
-	 * @param {MediaOperatorDefinition<T, V>} operator
+	 * @param {MediaOperatorDefinition<T, V, I>} operator
 	 * @param {T} initialConfig
 	 */
 	constructor(app, pos, operator, initialConfig) {
 		this.app = app;
 		this.pos = pos;
 		this.operator = operator;
-		/** @type {{ config: T, slowSetupStatus: false | Promise<CompleteMOIState<T, V>> } | CompleteMOIState<T, V>} */
+		this.element = MediaOperatorInstance.createElement();
+		// setup current state
+		let rawSetupResult = operator.setup(initialConfig, operator.inputConfig.getInputTypes());
+		let fullConfig = Object.assign({}, initialConfig, rawSetupResult);
+		/** @type {{ config: T, inputs: OperatorInputConfig<I>, rawSetupResult: V, fullConfig: T & V, outputs: MediaOperatorInstancedOutput<?, I>[] }} */
 		this.currentState = {
 			config: initialConfig,
-			slowSetupStatus: false
+			inputs: operator.inputConfig.duplicate(app),
+			rawSetupResult,
+			fullConfig,
+			outputs: this.operator.getOutputs(fullConfig, operator.inputConfig.getInputTypes()).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
 		};
-		this.element = MediaOperatorInstance.createElement();
+		this.updateElementPreviewAndInputs();
+		this.updateElementOutputs();
+	}
+	/**
+	 * @param {T} config
+	 * @param {JSONValue} inputConfig
+	 */
+	setCurrentState(config, inputConfig) {
+		this.currentState.inputs.fromJSON(inputConfig);
+		this.setCurrentStateWithRawSetupResult(config, this.operator.setup(config, this.currentState.inputs.getInputTypes()));
+	}
+	/**
+	 * @param {T} config
+	 * @param {V} rawSetupResult
+	 */
+	setCurrentStateWithRawSetupResult(config, rawSetupResult) {
+		let fullConfig = Object.assign({}, config, rawSetupResult);
+		this.currentState = {
+			config,
+			inputs: this.currentState.inputs,
+			rawSetupResult,
+			fullConfig,
+			outputs: this.operator.getOutputs(fullConfig, this.currentState.inputs.getInputTypes()).map((v, i) => {
+				let currentValue = this.currentState.outputs[i]?.currentValue ?? null;
+				return Object.assign(v, { currentValue, needsUpdate: true });
+			})
+		};
+		this.updateElementPreviewAndInputs();
+		this.updateElementOutputs();
+		this.app.updateViewport();
 	}
 	static createElement() {
 		let parent = document.createElement("div");
@@ -151,18 +475,12 @@ class MediaOperatorInstance {
 		this.element.parent.style.top = `${centerPos.y - (box.height / 20000000)}px`;
 	}
 	updateElementPreviewAndInputs() {
-		if (this.currentState.slowSetupStatus != true) {
-			this.element.parent.style.filter = "brightness(0.5)";
-			return;
-		} else {
-			this.element.parent.style.filter = "";
-		}
 		// preview
 		[...this.element.mainContainer.children].forEach((v) => v.remove());
 		this.element.mainContainer.appendChild(this.operator.makePreviewElement(this.currentState.fullConfig));
 		// inputs
 		[...this.element.inputContainer.children].forEach((v) => v.remove());
-		for (let input of this.operator.getInputs(this.currentState.fullConfig)) {
+		for (let input of this.currentState.inputs.getInputTypes()) {
 			// make element for this input
 			let a = input.getAppearance();
 			let e = this.element.inputContainer.appendChild(document.createElement("div"));
@@ -171,12 +489,6 @@ class MediaOperatorInstance {
 		}
 	}
 	updateElementOutputs() {
-		if (this.currentState.slowSetupStatus != true) {
-			this.element.parent.style.filter = "brightness(0.5)";
-			return;
-		} else {
-			this.element.parent.style.filter = "";
-		}
 		// outputs
 		let canGenerateOutputs = ! this.app.getActualValuesForOperatorInputs(this).includes(null);
 		[...this.element.outputContainer.children].forEach((v) => v.remove());
@@ -213,13 +525,11 @@ class MediaOperatorInstance {
 				});
 				// x button
 				e.children[1].children[2].children[0].addEventListener("click", () => {
-					if (this.currentState.slowSetupStatus == true) {
-						// Remove output value
-						output.currentValue = null;
-						output.needsUpdate = true;
-						// Update
-						this.app.onOutputValueUpdated(this, idx);
-					}
+					// Remove output value
+					output.currentValue = null;
+					output.needsUpdate = true;
+					// Update
+					this.app.onOutputValueUpdated(this, idx);
 				});
 				// needs update icon
 				if (output.needsUpdate) {
@@ -235,45 +545,12 @@ class MediaOperatorInstance {
 			}
 		}
 	}
-	/** @param {V} rawSetupResult */
-	createPalettePreviewElement(rawSetupResult) {
-		this.setCurrentStateWithSetupResult(this.currentState.config, rawSetupResult);
+	createPalettePreviewElement() {
 		[...this.element.outputContainer.children].forEach((v) => {
 			v.children[0].setAttribute("style", v.children[0].getAttribute("style") + ` border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em;`);
 			v.children[1].remove();
 		});
 		return this.element.parent;
-	}
-	/** @returns {Promise<CompleteMOIState<T, V>>} */
-	requestCompleteState() {
-		if (this.currentState.slowSetupStatus == true) return Promise.resolve(this.currentState);
-		if (this.currentState.slowSetupStatus == false) {
-			this.updateElementPreviewAndInputs();
-			// Initiate slow setup
-			return this.currentState.slowSetupStatus = (async () => {
-				let rawSetupResult = await this.operator.slowSetup(this.currentState.config);
-				return this.setCurrentStateWithSetupResult(this.currentState.config, rawSetupResult);
-			})();
-		} else return this.currentState.slowSetupStatus;
-	}
-	/**
-	 * @param {T} config
-	 * @param {V} rawSetupResult
-	 */
-	setCurrentStateWithSetupResult(config, rawSetupResult) {
-		let fullConfig = Object.assign({}, config, rawSetupResult);
-		this.currentState = {
-			config,
-			slowSetupStatus: true,
-			rawSetupResult,
-			fullConfig,
-			inputTypes: this.operator.getInputs(fullConfig),
-			outputs: this.operator.getOutputs(fullConfig).map((v) => Object.assign(v, { currentValue: null, needsUpdate: true }))
-		};
-		this.updateElementPreviewAndInputs();
-		this.updateElementOutputs();
-		this.app.updateViewport();
-		return this.currentState;
 	}
 	/**
 	 * @param {MediaValueHash<?>[]} inputs
@@ -281,9 +558,8 @@ class MediaOperatorInstance {
 	 * @returns {Progress<MediaValueHash<?>>}
 	 */
 	getOutputValue(inputs, outputIdx) { let p = new Progress(); (async () => {
-		// get complete state
-		let completeState = await this.requestCompleteState();
-		let output = completeState.outputs[outputIdx];
+		// get output
+		let output = this.currentState.outputs[outputIdx];
 		// setup compound progress
 		let outputRelativeTime = 10;
 		let outputTime = outputRelativeTime / (outputRelativeTime + inputs.length);
@@ -295,23 +571,52 @@ class MediaOperatorInstance {
 			inputValues.push(await input.getParsedValue());
 			p.setProgress(miscTime * inputValues.length);
 		}
+		// parse all inputs
+		let parsedInputsObject = this.currentState.inputs.parseInputs(inputValues);
 		// compute output value
-		let outputValue = output.exec(inputValues);
+		let outputValue = output.exec(parsedInputsObject);
 		p.trackProgress(outputValue, (pv) => (1 - outputTime) + (outputTime * pv));
-		outputValue.then((value) => value.saveAndHash().then((v) => p.setResult(v)));
+		outputValue.then((value) => new MediaValue(output.type, value).saveAndHash().then((v) => p.setResult(v)));
 	})(); return p; }
 	/**
-	 * @param {number | null} input
 	 * @param {MediaType} newType
+	 * @returns {false | number}
 	 */
-	tryAdapt(input, newType) {
-		if (this.currentState.slowSetupStatus != true) return;
-		let newState = this.operator.tryAdapt(this.currentState.config, this.currentState.rawSetupResult, input, newType);
-		this.setCurrentStateWithSetupResult(newState.config, newState.setupResult);
+	tryAttachAnywhere(newType) {
+		// Attach anywhere
+		let inputsConnected = this.currentState.inputs.getInputTypes().map((v, i) => this.app.connections.some((w) => w.destOp == this && w.destInputIdx == i));
+		let result = this.currentState.inputs.tryAttachAnywhere(inputsConnected, newType);
+		if (result.type == "accept") return result.index;
+		if (result.type == "insertInput") {
+			// shift all succeeding inputs over by 1
+			this.app.connections.filter((v) => v.destOp == this && v.destInputIdx >= result.index).forEach((v) => {
+				v.destInputIdx += 1;
+			});
+			return result.index;
+		}
+		return false; // result.type == "fail"
+	}
+	/**
+	 * @param {number} input
+	 * @param {MediaType} newType
+	 * @returns {boolean}
+	 */
+	tryAttachHere(input, newType) {
+		// Attach at specific input
+		let inputsConnected = this.currentState.inputs.getInputTypes().map((v, i) => this.app.connections.some((w) => w.destOp == this && w.destInputIdx == i));
+		let result = this.currentState.inputs.tryAttachHere(inputsConnected, input, newType);
+		if (result.type == "accept") return true;
+		if (result.type == "insertInput") {
+			// shift all succeeding inputs over by 1
+			this.app.connections.filter((v) => v.destOp == this && v.destInputIdx >= result.index).forEach((v) => {
+				v.destInputIdx += 1;
+			});
+			return true;
+		}
+		return false; // result.type == "fail"
 	}
 	/** @returns {JSONValue} */
 	save() {
-		if (this.currentState.slowSetupStatus != true) throw new Error("Not done setting up!");
 		/** @type {OperatorSerializer<T, V> | undefined} */
 		let serializer = undefined;
 		for (let s of this.app.operator_serializers) {
@@ -321,6 +626,7 @@ class MediaOperatorInstance {
 		// Serialize!
 		let type = serializer.id;
 		let pos = Object.assign({}, this.pos);
+		let inputConfig = this.currentState.inputs.toJSON();
 		let config = structuredClone(serializer.serializeConfig(this.currentState.config));
 		/** @type {{ i: number, value: string, needsUpdate: boolean }[]} */
 		let outputs = [];
@@ -329,15 +635,15 @@ class MediaOperatorInstance {
 				outputs.push({ i, value: o.currentValue.valueHash, needsUpdate: o.needsUpdate });
 			}
 		}
-		return { type, pos, config, outputs };
+		return { type, pos, inputConfig, config, outputs };
 	}
 	/**
 	 * @param {MediaCreatorApp} app
 	 * @param {JSONValue} data
-	 * @returns {MediaOperatorInstance<?, ?>}
+	 * @returns {MediaOperatorInstance<?, ?, ?>}
 	 */
 	static load(app, data) {
-		let loaded = Utils.obj(data, ["type", "pos", "config", "outputs"]);
+		let loaded = Utils.obj(data, ["type", "pos", "inputConfig", "config", "outputs"]);
 		let serializer = app.operator_serializers.find((v) => v.id == loaded.type) ?? die("Unknown operator type: " + JSON.stringify(loaded.type));
 		let pos = Utils.obj(loaded.pos, ["x", "y"]);
 		let loadedPos = { x: typeof pos.x == "number" ? pos.x : die("X position must be a number"), y: typeof pos.y == "number" ? pos.y : die("Y position must be a number") };
@@ -349,7 +655,7 @@ class MediaOperatorInstance {
 				needsUpdate: typeof v.needsUpdate == "boolean" ? v.needsUpdate : die(`Output ${i} needs update flag must be a boolean`)
 			}))
 		: die("Outputs must be an array");
-		return this.loadFromSerializer(app, serializer, loadedPos, loaded.config, loadedOutputs);
+		return this.loadFromSerializer(app, serializer, loadedPos, loaded.inputConfig, loaded.config, loadedOutputs);
 	}
 	/**
 	 * @template {Object} T
@@ -357,21 +663,23 @@ class MediaOperatorInstance {
 	 * @param {MediaCreatorApp} app
 	 * @param {OperatorSerializer<T, V>} serializer
 	 * @param {Point} pos
+	 * @param {JSONValue} inputConfig
 	 * @param {JSONValue} config
 	 * @param {{ i: number, value: string, needsUpdate: boolean }[]} outputs
-	 * @returns {MediaOperatorInstance<T, V>}
+	 * @returns {MediaOperatorInstance<T, V, ?>}
 	 */
-	static loadFromSerializer(app, serializer, pos, config, outputs) {
+	static loadFromSerializer(app, serializer, pos, inputConfig, config, outputs) {
 		let parsedConfig = serializer.deserializeConfig(config);
 		let operator = new MediaOperatorInstance(app, pos, serializer.operator, parsedConfig);
-		operator.requestCompleteState().then((state) => {
-			outputs.forEach((o) => {
-				let output = state.outputs[o.i];
-				output.currentValue = new MediaValueHash(output.type, o.value);
-				output.needsUpdate = o.needsUpdate;
-			});
-			app.operators.forEach((v) => v.updateElementOutputs());
+		operator.setCurrentState(parsedConfig, inputConfig);
+		// load inputs
+		outputs.forEach((o) => {
+			let output = operator.currentState.outputs[o.i];
+			output.currentValue = new MediaValueHash(output.type, o.value);
+			output.needsUpdate = o.needsUpdate;
 		});
+		operator.updateElementPreviewAndInputs();
+		operator.updateElementOutputs();
 		return operator;
 	}
 }
@@ -382,7 +690,7 @@ class MediaOperatorInstance {
  */
 class OpEditDialog extends CMCDialog {
 	/**
-	 * @param {MediaOperatorInstance<T, V>} operator
+	 * @param {MediaOperatorInstance<T, V, ?>} operator
 	 * @param {T & V} currentConfig
 	 */
 	constructor(operator, currentConfig) {
@@ -395,9 +703,8 @@ class OpEditDialog extends CMCDialog {
 		this.getNewConfig = () => Object.assign({}, currentConfig);
 	}
 	doSave() {
-		this.operator.currentState.config = this.getNewConfig();
-		this.operator.app.onOperatorConfigUpdated(this.operator);
-		this.operator.requestCompleteState().then(() => this.operator.app.afterAction());
+		this.operator.setCurrentState(this.getNewConfig(), this.operator.currentState.inputs.toJSON());
+		this.operator.app.afterAction();
 	}
 	/**
 	 * @template {Object} T Saved config type
@@ -405,7 +712,7 @@ class OpEditDialog extends CMCDialog {
 	 * @param {(element: HTMLElement, currentConfig: T & V) => (() => T)} buildFunc
 	 */
 	static createProvider(buildFunc) {
-		return (/** @type {MediaOperatorInstance<T, V>} */ operator, /** @type {T & V} */ currentConfig) => {
+		return (/** @type {MediaOperatorInstance<T, V, ?>} */ operator, /** @type {T & V} */ currentConfig) => {
 			let dialog = new OpEditDialog(operator, currentConfig);
 			dialog.getNewConfig = buildFunc(dialog.content, currentConfig);
 			return dialog;
@@ -440,5 +747,5 @@ class MediaValueDisplayDialog extends CMCDialog {
 /**
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
- * @typedef {{ id: string, operator: MediaOperatorDefinition<T, V>, serializeConfig: (config: T) => JSONValue, deserializeConfig: (data: JSONValue) => T }} OperatorSerializer
+ * @typedef {{ id: string, operator: MediaOperatorDefinition<T, V, ?>, serializeConfig: (config: T) => JSONValue, deserializeConfig: (data: JSONValue) => T }} OperatorSerializer
  */

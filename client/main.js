@@ -32,9 +32,9 @@ class Viewport {
 }
 class Connection {
 	/**
-	 * @param {MediaOperatorInstance<?, ?>} sourceOp
+	 * @param {MediaOperatorInstance<?, ?, ?>} sourceOp
 	 * @param {number} sourceOutputIdx
-	 * @param {MediaOperatorInstance<?, ?>} destOp
+	 * @param {MediaOperatorInstance<?, ?, ?>} destOp
 	 * @param {number} destInputIdx
 	 */
 	constructor(sourceOp, sourceOutputIdx, destOp, destInputIdx) {
@@ -80,18 +80,16 @@ class Connection {
 		}
 	}
 	checkValid() {
-		if (this.sourceOp.currentState.slowSetupStatus != true || this.destOp.currentState.slowSetupStatus != true) return false;
 		let srcType = this.sourceOp.currentState.outputs[this.sourceOutputIdx].type;
-		let destType = this.destOp.currentState.inputTypes[this.destInputIdx];
+		let destType = this.destOp.currentState.inputs.getInputTypes()[this.destInputIdx];
 		return srcType.equals(destType);
 	}
 	getValue() {
-		if (this.sourceOp.currentState.slowSetupStatus != true) return null;
 		let output = this.sourceOp.currentState.outputs[this.sourceOutputIdx];
 		if (output.needsUpdate) return null;
 		return output.currentValue;
 	}
-	/** @param {MediaOperatorInstance<?, ?>[]} opList */
+	/** @param {MediaOperatorInstance<?, ?, ?>[]} opList */
 	save(opList) {
 		return { s: opList.indexOf(this.sourceOp), si: this.sourceOutputIdx, d: opList.indexOf(this.destOp), di: this.destInputIdx };
 	}
@@ -113,7 +111,7 @@ class MediaCreatorApp {
 		this.viewport_y_indicator.setAttribute("fill", "none");
 		this.viewport_y_indicator.setAttribute("stroke", "#444");
 		this.viewport_y_indicator.setAttribute("stroke-width", "8");
-		/** @type {{ config: ?, rawSetupResult: ?, operator: MediaOperatorDefinition<?, ?> }[]} */
+		/** @type {{ config: ?, operator: MediaOperatorDefinition<?, ?, ?> }[]} */
 		this.all_palette_items = [];
 		/** @type {OperatorSerializer<?, ?>[]} */
 		this.operator_serializers = [];
@@ -126,7 +124,7 @@ class MediaCreatorApp {
 		/** @type {JSONValue[]} */
 		this.redo_stack = [];
 		// Project:
-		/** @type {MediaOperatorInstance<?, ?>[]} */
+		/** @type {MediaOperatorInstance<?, ?, ?>[]} */
 		this.operators = [];
 		/** @type {Connection[]} */
 		this.connections = [];
@@ -134,16 +132,15 @@ class MediaCreatorApp {
 		this.undo_stack.push(this.save());
 	}
 	// EDITING
-	/** @param {MediaOperatorInstance<?, ?>} operator */
+	/** @param {MediaOperatorInstance<?, ?, ?>} operator */
 	addOperator(operator) {
 		this.operators.push(operator);
 		document.body.querySelector("#mainContainer")?.appendChild(operator.element.parent);
 		operator.updateElementPreviewAndInputs();
 		operator.updateElementOutputs();
 		operator.updateElementPos();
-		operator.requestCompleteState();
 	}
-	/** @param {MediaOperatorInstance<?, ?>} operator */
+	/** @param {MediaOperatorInstance<?, ?, ?>} operator */
 	removeOperator(operator) {
 		this.connections.filter((v) => v.destOp == operator).forEach((v) => {
 			// was connected to input of `operator`
@@ -157,17 +154,19 @@ class MediaCreatorApp {
 		operator.element.parent.remove();
 	}
 	/** @param {Connection} connection */
-	addConnection(connection) {
+	addConnection(connection, suppressOnConfigUpdated = false) {
 		this.connections.push(connection);
 		this.backgroundSVG.appendChild(connection.element);
 		connection.updateElement(this.viewport);
-		this.onInputValueUpdated(connection.destOp);
+		if (!suppressOnConfigUpdated) this.onInputConfigUpdated(connection.destOp);
+		else connection.destOp.updateElementOutputs();
 	}
 	/** @param {Connection} connection */
-	removeConnection(connection) {
+	removeConnection(connection, suppressOnDetached = false) {
 		if (this.connections.includes(connection)) this.connections.splice(this.connections.indexOf(connection), 1);
 		connection.element.remove();
-		this.onInputValueUpdated(connection.destOp);
+		if (!suppressOnDetached) this.onDetached(connection.destOp, connection.destInputIdx);
+		else this.onInputConfigUpdated(connection.destOp);
 	}
 	/** @param {File} file */
 	async addFile(file) {
@@ -184,7 +183,7 @@ class MediaCreatorApp {
 		// add to scene
 		let operator = new MediaOperatorInstance(this, { x: 0, y: 0 }, mo_file, { filename: file.name, valueHash });
 		app.addOperator(operator);
-		operator.requestCompleteState().then(() => this.afterAction());
+		this.afterAction();
 	}
 	addDragAndDropEventListeners() {
 		window.addEventListener("dragover", (e) => e.preventDefault());
@@ -217,12 +216,12 @@ class MediaCreatorApp {
 	/**
 	 * @template {Object} T
 	 * @template {Object} V
-	 * @param {{ config: T, rawSetupResult: V, operator: MediaOperatorDefinition<T, V> }} provider
+	 * @param {{ config: T, rawSetupResult: V, operator: MediaOperatorDefinition<T, V, ?> }} provider
 	 */
 	addPaletteItem(provider) {
 		this.all_palette_items.push(provider);
 		// add to palette
-		let element = new MediaOperatorInstance(this, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement(provider.rawSetupResult);
+		let element = new MediaOperatorInstance(this, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement();
 		document.querySelector("#palette")?.appendChild(element);
 	}
 	updateViewport() {
@@ -233,30 +232,25 @@ class MediaCreatorApp {
 		this.viewport_y_indicator.setAttribute("d", `M 0 ${this.viewport.y} L ${window.innerHeight} ${this.viewport.y}`);
 	}
 	/**
-	 * @param {MediaOperatorInstance<?, ?>} srcOp
+	 * @param {MediaOperatorInstance<?, ?, ?>} srcOp
 	 * @param {number} srcIdx
-	 * @param {MediaOperatorInstance<?, ?>} destOp
-	 * @param {number} destIdx
-	 * @param {boolean} force
+	 * @param {MediaOperatorInstance<?, ?, ?>} destOp
+	 * @param {number | null} destIdx
 	 */
-	tryCreateConnection(srcOp, srcIdx, destOp, destIdx, force) {
-		if (srcOp.currentState.slowSetupStatus != true || destOp.currentState.slowSetupStatus != true) return false;
+	tryCreateConnection(srcOp, srcIdx, destOp, destIdx) {
 		let srcType = srcOp.currentState.outputs[srcIdx].type;
-		let destType = destOp.currentState.inputTypes[destIdx];
-		if (! srcType.equals(destType)) {
-			if (force) {
-				// try to adapt input to this type
-				destOp.tryAdapt(destIdx, srcType);
-				// check again for correct type
-				destType = destOp.currentState.inputTypes[destIdx];
-				if (! srcType.equals(destType)) return false;
-			} else return false;
+		if (destIdx == null) {
+			let result = destOp.tryAttachAnywhere(srcType);
+			if (result == false) return false;
+			destIdx = result;
+		} else {
+			let result = destOp.tryAttachHere(destIdx, srcType);
+			if (result == false) return false;
 		}
 		// remove other connections on dest
 		for (let c of [...this.connections]) {
 			if (c.destOp == destOp && c.destInputIdx == destIdx) {
-				if (!force) return false; // don't replace existing connection if we don't need to
-				this.removeConnection(c);
+				this.removeConnection(c, true);
 			}
 		}
 		// create new connection
@@ -266,25 +260,29 @@ class MediaCreatorApp {
 		return true;
 	}
 	/**
-	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {MediaOperatorInstance<?, ?, ?>} operator
+	 * @param {number} targetIdx
 	 */
-	onOperatorConfigUpdated(operator) {
-		operator.currentState = {
-			config: operator.currentState.config,
-			slowSetupStatus: false
-		};
-		operator.requestCompleteState();
+	onDetached(operator, targetIdx) {
+		let result = operator.currentState.inputs.afterDetach(targetIdx);
+		if (result.type == "removeInput") {
+			// shift all succeeding inputs back by 1
+			this.connections.filter((v) => v.destOp == operator && v.destInputIdx >= result.index).forEach((v) => {
+				v.destInputIdx -= 1;
+			});
+		}
+		this.onInputConfigUpdated(operator);
 	}
 	/**
-	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {MediaOperatorInstance<?, ?, ?>} operator
 	 * @param {number} outputIdx
 	 */
 	onOutputValueUpdated(operator, outputIdx) {
-		/** @type {Set<MediaOperatorInstance<?, ?>>} */
+		/** @type {Set<MediaOperatorInstance<?, ?, ?>>} */
 		let affectedOperators = new Set();
 		this.connections.filter((v) => v.sourceOp == operator && v.sourceOutputIdx == outputIdx).forEach((v) => affectedOperators.add(v.destOp));
 		for (let op of affectedOperators) {
-			if (op.currentState.slowSetupStatus == true) op.currentState.outputs.forEach((v, i) => {
+			op.currentState.outputs.forEach((v, i) => {
 				if (v.currentValue != null && v.needsUpdate == false) {
 					v.needsUpdate = true;
 					queueMicrotask(() => this.onOutputValueUpdated(op, i));
@@ -294,12 +292,11 @@ class MediaCreatorApp {
 		for (let op of [operator, ...affectedOperators]) op.updateElementOutputs();
 		this.updateViewport();
 	}
-	/**
-	 * @param {MediaOperatorInstance<?, ?>} operator
-	 */
-	onInputValueUpdated(operator) {
+	/** @param {MediaOperatorInstance<?, ?, ?>} operator */
+	onInputConfigUpdated(operator) {
+		operator.setCurrentState(operator.currentState.config, operator.currentState.inputs.toJSON());
 		// mark all outputs as needs update
-		if (operator.currentState.slowSetupStatus == true) operator.currentState.outputs.forEach((v, i) => {
+		operator.currentState.outputs.forEach((v, i) => {
 			if (v.currentValue != null && v.needsUpdate == false) {
 				v.needsUpdate = true;
 				queueMicrotask(() => this.onOutputValueUpdated(operator, i));
@@ -308,13 +305,12 @@ class MediaCreatorApp {
 		operator.updateElementOutputs();
 	}
 	// OUTPUT VALUE CALCULATION
-	/** @param {MediaOperatorInstance<?, ?>} operator */
+	/** @param {MediaOperatorInstance<?, ?, ?>} operator */
 	getActualValuesForOperatorInputs(operator) {
-		if (operator.currentState.slowSetupStatus != true) return [null];
-		else return operator.currentState.inputTypes.map((v, i) => this.connections.find((w) => w.destOp == operator && w.destInputIdx == i && w.checkValid())?.getValue() ?? null);
+		return operator.currentState.inputs.getInputTypes().map((v, i) => this.connections.find((w) => w.destOp == operator && w.destInputIdx == i && w.checkValid())?.getValue() ?? null);
 	}
 	/**
-	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {MediaOperatorInstance<?, ?, ?>} operator
 	 * @param {number} outputNo
 	 */
 	async requestTaskUpdateOutputValue(operator, outputNo) {
@@ -330,7 +326,7 @@ class MediaCreatorApp {
 		let p = operator.getOutputValue(validValues, outputNo);
 		let resultValueHash = await p.promise;
 		// Save newly created value & update DOM
-		let outputObj = (await operator.requestCompleteState()).outputs[outputNo];
+		let outputObj = operator.currentState.outputs[outputNo];
 		outputObj.currentValue = resultValueHash;
 		outputObj.needsUpdate = false;
 		this.onOutputValueUpdated(operator, outputNo);
@@ -338,7 +334,7 @@ class MediaCreatorApp {
 	// TOUCHES
 	/**
 	 * @param {Element | null} targetElement
-	 * @returns {{ type: "none" } | { type: "operator", operator: MediaOperatorInstance<?, ?> } | { type: "input" | "output", operator: MediaOperatorInstance<?, ?>, idx: number }}
+	 * @returns {{ type: "none" } | { type: "operator", operator: MediaOperatorInstance<?, ?, ?> } | { type: "input" | "output", operator: MediaOperatorInstance<?, ?, ?>, idx: number }}
 	 */
 	collideElement(targetElement) {
 		if (targetElement != null) {
@@ -441,8 +437,9 @@ class MediaCreatorApp {
 	/**
 	 * @template {Object} T
 	 * @template {Object} V
+	 * @template {MediaType[]} I
 	 * @param {string} id
-	 * @param {MediaOperatorDefinition<T, V>} operator
+	 * @param {MediaOperatorDefinition<T, V, I>} operator
 	 * @param {(config: T) => JSONValue} serializeConfig
 	 * @param {(data: JSONValue) => T} deserializeConfig
 	 */
@@ -480,7 +477,7 @@ class MediaCreatorApp {
 		for (let c of [...this.connections]) this.removeConnection(c);
 		for (let o of [...this.operators]) this.removeOperator(o);
 		for (let o of operators) this.addOperator(o);
-		for (let c of connections) this.addConnection(c);
+		for (let c of connections) this.addConnection(c, true);
 	}
 	downloadProject() {
 		let mainSave = this.save();
@@ -488,9 +485,8 @@ class MediaCreatorApp {
 		/** @type {Set<string>} */
 		let fileHashes = new Set();
 		for (let op of this.operators) {
-			if (op.currentState.slowSetupStatus != true) throw new Error("Not done setting up yet!");
 			if (op.operator == mo_file) {
-				/** @type {MediaOperatorInstance<{ filename: string, valueHash: MediaValueHash<?> }, { value: MediaValue<?> }>} */
+				/** @type {MediaOperatorInstance<{ filename: string, valueHash: MediaValueHash<?> }, { value: MediaValue<?> }, ?>} */
 				let _op = op;
 				fileHashes.add(_op.currentState.config.valueHash.valueHash);
 			}
@@ -535,7 +531,7 @@ class MediaCreatorApp {
 		// Load main data
 		if (mainData == null) throw new Error("Main data is missing in zip file!");
 		this.load(JSON.parse(mainData));
-		Promise.all(this.operators.map((v) => v.requestCompleteState())).then(() => this.afterAction());
+		this.afterAction();
 	}
 	requestUploadProject() {
 		let e = document.createElement("input");
@@ -646,12 +642,12 @@ class PanTouchMode extends TouchMode {
 class DragNewOperatorOutTouchMode extends TouchMode {
 	/**
 	 * @param {TrackedTouch} touch
-	 * @param {{ config: ?, rawSetupResult: ?, operator: MediaOperatorDefinition<?, ?> }} provider
+	 * @param {{ config: ?, operator: MediaOperatorDefinition<?, ?, ?> }} provider
 	 */
 	constructor(touch, provider) {
 		super(touch);
 		this.provider = provider;
-		this.element = new MediaOperatorInstance(this.touch.app, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement(provider.rawSetupResult);
+		this.element = new MediaOperatorInstance(this.touch.app, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement();
 		document.querySelector("#mainContainer")?.appendChild(this.element);
 		this.element.style.transform = `scale(${this.touch.app.viewport.zoom})`;
 		this.element.style.left = `-1000px`;
@@ -684,7 +680,7 @@ class DragNewOperatorOutTouchMode extends TouchMode {
 				y: previousY+this.displayOffset.y
 			});
 			let newOp = new MediaOperatorInstance(this.touch.app, pos, this.provider.operator, this.provider.config);
-			newOp.setCurrentStateWithSetupResult(this.provider.config, this.provider.rawSetupResult);
+			newOp.setCurrentState(this.provider.config, newOp.currentState.inputs.toJSON());
 			this.touch.app.addOperator(newOp);
 			this.touch.app.afterAction();
 		}
@@ -700,7 +696,7 @@ class DragNewOperatorOutTouchMode extends TouchMode {
 class ClickOrMoveOperatorTouchMode extends TouchMode {
 	/**
 	 * @param {TrackedTouch} touch
-	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {MediaOperatorInstance<?, ?, ?>} operator
 	 */
 	constructor(touch, operator) {
 		super(touch);
@@ -727,7 +723,7 @@ class ClickOrMoveOperatorTouchMode extends TouchMode {
 	 * @param {number} previousY
 	 */
 	onEnd(previousX, previousY) {
-		if (this.movement < 5 && this.operator.currentState.slowSetupStatus == true) {
+		if (this.movement < 5) {
 			// Clicked on operator - open dialog
 			let dialog = this.operator.operator.dialog(this.operator, this.operator.currentState.fullConfig);
 			dialog.show();
@@ -744,7 +740,7 @@ class ClickOrMoveOperatorTouchMode extends TouchMode {
 class DrawConnectionFromOutputTouchMode extends TouchMode {
 	/**
 	 * @param {TrackedTouch} touch
-	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {MediaOperatorInstance<?, ?, ?>} operator
 	 * @param {number} outputIdx
 	 */
 	constructor(touch, operator, outputIdx) {
@@ -783,22 +779,10 @@ class DrawConnectionFromOutputTouchMode extends TouchMode {
 		let targetElement = document.elementFromPoint(previousX+box.left, previousY+box.top);
 		let targetObj = this.touch.app.collideElement(targetElement);
 		if (targetObj.type == "input") {
-			// finish connection
-			this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, targetObj.idx, true);
+			this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, targetObj.idx);
 		}
-		if (targetObj.type == "operator" && targetObj.operator.currentState.slowSetupStatus == true && this.operator.currentState.slowSetupStatus == true) {
-			// look for correctly typed inputs
-			for (let i = 0; i < targetObj.operator.currentState.inputTypes.length; i++) {
-				let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, i, false);
-				if (worked) break;
-			}
-			// attempt to adapt operator to new input
-			targetObj.operator.tryAdapt(null, this.operator.currentState.outputs[this.outputIdx].type);
-			// check again for correctly typed inputs
-			for (let i = 0; i < targetObj.operator.currentState.inputTypes.length; i++) {
-				let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, i, true);
-				if (worked) break;
-			}
+		if (targetObj.type == "operator") {
+			this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, null);
 		}
 	}
 	/**
@@ -812,7 +796,7 @@ class DrawConnectionFromOutputTouchMode extends TouchMode {
 class DrawConnectionFromInputTouchMode extends TouchMode {
 	/**
 	 * @param {TrackedTouch} touch
-	 * @param {MediaOperatorInstance<?, ?>} operator
+	 * @param {MediaOperatorInstance<?, ?, ?>} operator
 	 * @param {number} inputIdx
 	 */
 	constructor(touch, operator, inputIdx) {
@@ -853,14 +837,7 @@ class DrawConnectionFromInputTouchMode extends TouchMode {
 		let targetObj = this.touch.app.collideElement(targetElement);
 		if (targetObj.type == "output") {
 			// finish connection
-			this.touch.app.tryCreateConnection(targetObj.operator, targetObj.idx, this.operator, this.inputIdx, true);
-		}
-		if (targetObj.type == "operator" && targetObj.operator.currentState.slowSetupStatus == true && this.operator.currentState.slowSetupStatus == true) {
-			// look for correctly typed inputs
-			for (let i = 0; i < targetObj.operator.currentState.inputTypes.length; i++) {
-				let worked = this.touch.app.tryCreateConnection(targetObj.operator, i, this.operator, this.inputIdx, false);
-				if (worked) break;
-			}
+			this.touch.app.tryCreateConnection(targetObj.operator, targetObj.idx, this.operator, this.inputIdx);
 		}
 	}
 	/**
@@ -880,23 +857,24 @@ app.addMouseEventListeners();
 app.addShortcutKeysEventListeners();
 app.addDragAndDropEventListeners();
 
-(function f() { requestAnimationFrame(f) })(); // So APPARENTLY... if there's nothing in the JS work queue, Chrome will just -forget- to convert canvases to blobs? So okay then. Here's some more work, Google Chrome. I hope you're happy.
+(function f() { requestAnimationFrame(f); })(); // So APPARENTLY... if there's nothing in the JS work queue, Chrome will just -forget- to convert canvases to blobs? So okay then. Here's some more work, Google Chrome. I hope you're happy.
 
 
 
-/** @type {MediaOperatorDefinition<{ filename: string, valueHash: MediaValueHash<?> }, { value: MediaValue<?> }>} */
+/** @type {MediaOperatorDefinition<{ filename: string, valueHash: MediaValueHash<?> }, {}, []>} */
 let mo_file = {
-	slowSetup: async (config) => ({ value: await config.valueHash.getParsedValue() }),
-	getInputs: (config) => [],
-	getOutputs: (config) => [
-		/** @type {MediaOperatorDefinedOutput<?>} */({
-			type: config.value.type,
+	inputConfig: new NoInputConfig(app),
+	setup: (config, inputTypes) => ({}),
+	getOutputs: (config, inputTypes) => [
+		/** @type {MediaOperatorDefinedOutput<?, []>} */ ({
+			type: config.valueHash.type,
 			exec: (inputs) => {
-				return Progress.instant(config.value);
+				let p = new Progress();
+				config.valueHash.getParsedValue().then((v) => p.setResult(v.value));
+				return p;
 			}
 		})
 	],
-	tryAdapt: (config, setupResult, input, newType) => ({ config, setupResult }),
 	configEquals: (a, b) => a.valueHash.valueHash == b.valueHash.valueHash,
 	makePreviewElement: (config) => {
 		let e = document.createElement("div");
