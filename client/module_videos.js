@@ -119,7 +119,7 @@ class VideoMediaType extends MediaType {
 		inputConfig: new SimilarArrayInputConfig(app,
 			[new ImageMediaType("RGB", 1920, 1080)],
 			(newType) => newType instanceof ImageMediaType,
-			(previousTypes, newType) => newType.mode == "RGB" && newType.equals(previousTypes[0])
+			(previousTypes, newType) => newType.mode == "RGB" && (previousTypes.length == 0 || newType.equals(previousTypes[0]))
 		),
 		setup: (config, inputTypes) => ({ duration: inputTypes.length / config.inputFramerate }),
 		customAdapters: [],

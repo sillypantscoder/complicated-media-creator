@@ -128,6 +128,7 @@ class MediaCreatorApp {
 		this.operators = [];
 		/** @type {Connection[]} */
 		this.connections = [];
+		/** @type {null | { task: CMCTask<?>, startTime: number, element: HTMLElement, queue: CMCTask<?>[] }} */
 		this.currentTask = null;
 		this.undo_stack.push(this.save());
 	}
@@ -338,32 +339,81 @@ class MediaCreatorApp {
 		});
 		operator.updateElementOutputs();
 	}
-	// OUTPUT VALUE CALCULATION
+	// TASKS
 	/** @param {MediaOperatorInstance<?, ?, ?>} operator */
 	getActualValuesForOperatorInputs(operator) {
 		return operator.currentState.inputs.getInputTypes().map((v, i) => this.connections.find((w) => w.destOp == operator && w.destInputIdx == i && w.checkValid())?.getValue() ?? null);
 	}
 	/**
-	 * @param {MediaOperatorInstance<?, ?, ?>} operator
-	 * @param {number} outputNo
+	 * @param {CMCTask<?>} task
 	 */
-	async requestTaskUpdateOutputValue(operator, outputNo) {
-		// Get values and ensure there are no nulls
-		let values = this.getActualValuesForOperatorInputs(operator);
-		/** @type {MediaValueHash<?>[]} */
-		let validValues = [];
-		for (let value of values) {
-			if (value == null) throw new Error("can't update output value because not all inputs are available");
-			else validValues.push(value);
+	requestTask(task) {
+		if (task.status != "not_started") throw new Error("Task is already started!");
+		if (this.currentTask == null) {
+			this.currentTask = {
+				task,
+				startTime: Date.now(),
+				element: (() => {
+					let e = document.createElement("div");
+					document.querySelector("footer")?.appendChild(e);
+					e.setAttribute("style", `display: flex;`);
+					e.innerHTML = `<div style="display: flex; flex-direction: column; text-align: right;"><b>title</b><div></div></div><div class="progress-bar"></div>`;
+					return e;
+				})(),
+				queue: []
+			};
+			this.advanceTask();
+		} else {
+			this.currentTask.queue.push(task);
+			this.advanceTask();
 		}
-		// Evaluate operator
-		let p = operator.getOutputValue(validValues, outputNo);
-		let resultValueHash = await p.promise;
-		// Save newly created value & update DOM
-		let outputObj = operator.currentState.outputs[outputNo];
-		outputObj.currentValue = resultValueHash;
-		outputObj.needsUpdate = false;
-		this.onOutputValueUpdated(operator, outputNo);
+		task.onQueue();
+	}
+	advanceTask() {
+		if (this.currentTask == null) return;
+		// update element
+		this.currentTask.element.children[0].children[0].textContent = this.currentTask.task.getTitle();
+		let dt = Date.now() - this.currentTask.startTime;
+		let progress = this.currentTask.task.progress.progress;
+		let eta_ms = (dt == 0 || progress == 0 || progress == 1) ? undefined : 2*dt*(1-progress)/progress;
+		this.currentTask.element.children[0].children[1].innerHTML = `<span style="opacity: 0.75;">${this.currentTask.queue.length>0 ? `${this.currentTask.queue.length} queued - ` : ""}${eta_ms == undefined ? "" : `ETA ${Utils.formatDuration(Math.ceil(eta_ms/1000))} - `}</span>${Math.round(progress*1000)/10}%`;
+		this.currentTask.element.children[1].setAttribute("style", `--progress: ${progress};`);
+		// handle task
+		if (this.currentTask.task.status == "not_started") {
+			this.currentTask.task.start()
+			this.currentTask.task.progress.onProgressUpdated.push((pv) => this.advanceTask());
+			this.currentTask.task.progress.then(() => this.advanceTask());
+		} else if (this.currentTask.task.status == "errored") {
+			console.error("Task failed!");
+		} else if (this.currentTask.task.status == "done") {
+			let finishedTask = this.currentTask.task;
+			if (this.currentTask.queue.length > 0) this.currentTask = {
+				task: this.currentTask.queue[0],
+				startTime: Date.now(),
+				element: this.currentTask.element,
+				queue: this.currentTask.queue.slice(1)
+			}
+			else {
+				this.currentTask.element.remove();
+				this.currentTask = null;
+			}
+			finishedTask.afterFinish();
+			this.advanceTask();
+		}
+	}
+	/**
+	 * @template {CMCTask<?>} T
+	 * @param {(t: CMCTask<?>) => t is T} typeMatcher
+	 * @param {(t: T) => boolean} valueMatcher
+	 */
+	hasTaskWhere(typeMatcher, valueMatcher) {
+		if (this.currentTask == null) return false;
+		for (let task of [this.currentTask.task, ...this.currentTask.queue]) {
+			if (typeMatcher(task) && valueMatcher(task)) {
+				return true;
+			}
+		}
+		return false;
 	}
 	// TOUCHES
 	/**
@@ -578,6 +628,81 @@ class MediaCreatorApp {
 		});
 	}
 }
+/** @template T */
+class CMCTask {
+	/** @param {MediaCreatorApp} app */
+	constructor(app) {
+		this.app = app;
+		/** @type {Progress<null>} */
+		this.progress = new Progress();
+		/** @type {"not_started" | "running" | "errored" | "done"} */
+		this.status = "not_started";
+	}
+	start() {
+		this.status = "running";
+		try {
+			let p = this.run();
+			this.progress.trackProgress(p);
+			p.then((v) => {
+				this.finish(v);
+				this.status = "done";
+				this.progress.setResult(null);
+			});
+			p.onCrash.push((reason, additionalInfo) => { this.status = "errored" });
+		} catch (e) {
+			this.progress.crash("Error during task initialization", { error: e });
+			this.status = "errored";
+		}
+	}
+	onQueue() {}
+	/** @returns {string} */
+	getTitle() { throw new Error("Cannot get title of base task"); }
+	/** @returns {Progress<T>} */
+	run() { throw new Error("Cannot run base task"); }
+	/** @param {T} result */
+	finish(result) { throw new Error("Cannot finish base task"); }
+	afterFinish() {}
+}
+/** @extends {CMCTask<MediaValueHash<?>>} */
+class UpdateOutputValueTask extends CMCTask {
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @param {MediaOperatorInstance<?, ?, ?>} operator
+	 * @param {number} outputNo
+	 */
+	constructor(app, operator, outputNo) {
+		super(app);
+		this.operator = operator;
+		this.outputNo = outputNo;
+	}
+	onQueue() {
+		this.operator.updateElementOutputs();
+	}
+	getTitle() { return `Update "${this.operator.getTitle()}"`; }
+	run() {
+		// Get values and ensure there are no nulls
+		let values = this.app.getActualValuesForOperatorInputs(this.operator);
+		/** @type {MediaValueHash<?>[]} */
+		let validValues = [];
+		for (let value of values) {
+			if (value == null) throw new Error("can't update output value because not all inputs are available");
+			else validValues.push(value);
+		}
+		// Evaluate operator
+		return this.operator.getOutputValue(validValues, this.outputNo);
+	}
+	/** @param {MediaValueHash<?>} result */
+	finish(result) {
+		// Save newly created value & update DOM
+		let outputObj = this.operator.currentState.outputs[this.outputNo];
+		outputObj.currentValue = result;
+		outputObj.needsUpdate = false;
+	}
+	afterFinish() {
+		this.app.onOutputValueUpdated(this.operator, this.outputNo)
+	}
+}
+
 class TrackedTouch {
 	/**
 	 * @param {MediaCreatorApp} app
