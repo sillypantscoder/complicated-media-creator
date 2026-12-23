@@ -232,7 +232,7 @@ class ExactSequenceInputConfig extends OperatorInputConfig {
 			if (this.inputs[i].type.equals(targetType)) {
 				let r = { index: i, needsAdapt: false, needsReplace: inputsConnected[i] };
 				if (getScore(r) > getScore(bestResult)) bestResult = r;
-			} else if (this.inputs[i].matcher(targetType)) {
+			} else if (this.inputs[i].type.constructor == targetType.constructor && this.inputs[i].matcher(targetType)) {
 				let r = { index: i, needsAdapt: true, needsReplace: inputsConnected[i] };
 				if (getScore(r) > getScore(bestResult)) bestResult = r;
 			}
@@ -248,7 +248,7 @@ class ExactSequenceInputConfig extends OperatorInputConfig {
 	 */
 	tryAttachHere(inputsConnected, targetIdx, targetType) {
 		// check to see if this input can accept this type
-		let isValid = this.inputs[targetIdx].matcher(targetType);
+		let isValid = this.inputs[targetIdx].type.constructor == targetType.constructor && this.inputs[targetIdx].matcher(targetType);
 		if (isValid) {
 			this.inputs[targetIdx].type = targetType;
 			return { type: "accept" };
@@ -388,7 +388,7 @@ class SimilarArrayInputConfig extends OperatorInputConfig {
  * @template {Object} T Saved config type
  * @template {Object} V Generated config type
  * @template {MediaType[]} I Operator input types
- * @typedef {{ inputConfig: OperatorInputConfig<I>, setup: (config: T, inputTypes: I) => V, getOutputs: (config: T & V, inputTypes: I) => MediaOperatorDefinedOutput<?, I>[], configEquals: (a: T & V, b: T & V) => boolean, makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V, I>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
+ * @typedef {{ inputConfig: OperatorInputConfig<I>, setup: (config: T, inputTypes: I) => V, getOutputs: (config: T & V, inputTypes: I) => MediaOperatorDefinedOutput<?, I>[], configEquals: (a: T & V, b: T & V) => boolean, customAdapters: ((config: JSONValue, inputTypes: MediaType[], newIdx: number | null, newType: MediaType) => (null | { operator: MediaOperatorDefinition<?, ?, ?>, config: Object, inputConfig: JSONValue }))[], makePreviewElement: (config: T & V) => HTMLElement, dialog: (op: MediaOperatorInstance<T, V, I>, currentConfig: T & V) => CMCDialog }} MediaOperatorDefinition
  */
 /**
  * @template {Object} T Saved config type

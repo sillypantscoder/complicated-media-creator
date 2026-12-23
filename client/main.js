@@ -224,6 +224,18 @@ class MediaCreatorApp {
 		let element = new MediaOperatorInstance(this, { x: 0, y: 0 }, provider.operator, provider.config).createPalettePreviewElement();
 		document.querySelector("#palette")?.appendChild(element);
 	}
+	/**
+	 * @param {string} operatorID
+	 * @param {(config: JSONValue, inputTypes: MediaType[], newIdx: number | null, newType: MediaType) => (null | { operator: MediaOperatorDefinition<?, ?, ?>, config: Object, inputConfig: JSONValue })} adapter
+	 */
+	registerCustomAdapter(operatorID, adapter, tries = 0) {
+		let operator = this.operator_serializers.find((v) => v.id == operatorID)?.operator;
+		if (operator == undefined) {
+			if (tries > 100) throw new Error("Can't find operator: " + JSON.stringify(operatorID));
+			else return requestAnimationFrame(() => this.registerCustomAdapter(operatorID, adapter, tries+1));
+		}
+		operator.customAdapters.push(adapter);
+	}
 	updateViewport() {
 		this.operators.forEach((v) => v.updateElementPos());
 		this.connections.forEach((v) => v.updateElement(this.viewport));
@@ -272,6 +284,28 @@ class MediaCreatorApp {
 			});
 		}
 		this.onInputConfigUpdated(operator);
+	}
+	/**
+	 * @template {Object} T
+	 * @param {MediaOperatorInstance<?, ?, ?>} oldOperator
+	 * @param {MediaOperatorDefinition<T, ?, ?>} newOperator
+	 * @param {T} config
+	 * @param {JSONValue} inputConfig
+	 */
+	replaceOperator(oldOperator, newOperator, config, inputConfig) {
+		let op = new MediaOperatorInstance(this, Object.assign({}, oldOperator.pos), newOperator, config);
+		op.setCurrentState(config, inputConfig);
+		// replace oldOperator with op in all connections
+		this.connections.forEach((v) => {
+			if (v.sourceOp == oldOperator) v.sourceOp = op;
+			if (v.destOp == oldOperator) v.destOp = op;
+		});
+		// remove old operator from list
+		this.operators.splice(this.operators.indexOf(oldOperator), 1);
+		oldOperator.element.parent.remove();
+		// add new operator
+		this.addOperator(op);
+		return op;
 	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?, ?>} operator
@@ -779,10 +813,33 @@ class DrawConnectionFromOutputTouchMode extends TouchMode {
 		let targetElement = document.elementFromPoint(previousX+box.left, previousY+box.top);
 		let targetObj = this.touch.app.collideElement(targetElement);
 		if (targetObj.type == "input") {
-			this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, targetObj.idx);
+			let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, targetObj.idx);
+			if (worked) return;
+			// Attempt to use a custom adapter
+			let srcType = this.operator.currentState.outputs[this.outputIdx].type;
+			console.warn(targetObj.operator.operator);
+			for (let a of targetObj.operator.operator.customAdapters) {
+				let result = a(targetObj.operator.currentState.config, targetObj.operator.currentState.inputs.getInputTypes(), targetObj.idx, srcType);
+				if (result != null) {
+					let newOp = this.touch.app.replaceOperator(targetObj.operator, result.operator, result.config, result.inputConfig);
+					this.touch.app.tryCreateConnection(this.operator, this.outputIdx, newOp, targetObj.idx);
+					return;
+				}
+			}
 		}
 		if (targetObj.type == "operator") {
-			this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, null);
+			let worked = this.touch.app.tryCreateConnection(this.operator, this.outputIdx, targetObj.operator, null);
+			if (worked) return;
+			// Attempt to use a custom adapter
+			let srcType = this.operator.currentState.outputs[this.outputIdx].type;
+			for (let a of targetObj.operator.operator.customAdapters) {
+				let result = a(targetObj.operator.currentState.config, targetObj.operator.currentState.inputs.getInputTypes(), null, srcType);
+				if (result != null) {
+					let newOp = this.touch.app.replaceOperator(targetObj.operator, result.operator, result.config, result.inputConfig);
+					this.touch.app.tryCreateConnection(this.operator, this.outputIdx, newOp, 0);
+					return;
+				}
+			}
 		}
 	}
 	/**
@@ -865,6 +922,7 @@ app.addDragAndDropEventListeners();
 let mo_file = {
 	inputConfig: new NoInputConfig(app),
 	setup: (config, inputTypes) => ({}),
+	customAdapters: [],
 	getOutputs: (config, inputTypes) => [
 		/** @type {MediaOperatorDefinedOutput<?, []>} */ ({
 			type: config.valueHash.type,

@@ -112,6 +112,7 @@ class ImageMediaType extends MediaType {
 	let mo_blank_image = {
 		inputConfig: new NoInputConfig(app),
 		setup: (config, inputTypes) => ({}),
+		customAdapters: [],
 		getOutputs: (config, inputTypes) => [
 			/** @type {MediaOperatorDefinedOutput<ImageMediaType, []>} */ ({
 				type: new ImageMediaType(config.a == null ? "RGB" : "RGBA", config.width, config.height),
@@ -210,6 +211,7 @@ class ImageMediaType extends MediaType {
 			{ type: new ImageMediaType("RGBA", 500, 500), matcher: (type) => true }
 		]),
 		setup: (config, inputTypes) => ({}),
+		customAdapters: [],
 		getOutputs: (config, inputTypes) => [
 			/** @type {MediaOperatorDefinedOutput<ImageMediaType, [ImageMediaType]>} */ ({
 				type: new ImageMediaType(inputTypes[0].mode, config.width, config.height),
@@ -273,6 +275,21 @@ class ImageMediaType extends MediaType {
 			height: clamp(d.height, 1)
 		}))
 	);
+	app.registerCustomAdapter("video_resize", (config, inputTypes, newIdx, newType) => {
+		if (newType instanceof ImageMediaType) {
+			let configObj = Utils.obj(config, ["width", "height"]);
+			let width = clamp(configObj.width, 1);
+			let height = clamp(configObj.height, 1);
+			return {
+				operator: mo_img_resize,
+				config: { width, height },
+				inputConfig: new ExactSequenceInputConfig(app, [
+					{ type: newType, matcher: (type) => true }
+				]).toJSON()
+			};
+		}
+		return null;
+	});
 	/**
 	 * @param {ImageMediaType} inType
 	 * @param {Rect} cropRect
@@ -288,6 +305,7 @@ class ImageMediaType extends MediaType {
 			{ type: new ImageMediaType("RGBA", 500, 500), matcher: (type) => true }
 		]),
 		setup: (config, inputTypes) => isTransparentOutput(inputTypes[0], config.cropRect),
+		customAdapters: [],
 		getOutputs: (config, inputTypes) => [
 			/** @type {MediaOperatorDefinedOutput<ImageMediaType, [ImageMediaType]>} */ ({
 				type: new ImageMediaType(config.isTransparentOutput ? "RGBA" : inputTypes[0].mode, config.cropRect.w, config.cropRect.h),
@@ -371,6 +389,7 @@ class ImageMediaType extends MediaType {
 			{ type: new ImageMediaType("RGBA", 500, 500), matcher: (type) => type.mode == "RGBA" }
 		]),
 		setup: (config, inputTypes) => ({}),
+		customAdapters: [],
 		getOutputs: (config, inputTypes) => [
 			/** @type {MediaOperatorDefinedOutput<ImageMediaType, [ImageMediaType]>} */ ({
 				type: new ImageMediaType("RGB", inputTypes[0].width, inputTypes[0].height),

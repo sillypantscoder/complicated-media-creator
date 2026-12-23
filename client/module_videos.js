@@ -122,6 +122,7 @@ class VideoMediaType extends MediaType {
 			(previousTypes, newType) => newType.mode == "RGB" && newType.equals(previousTypes[0])
 		),
 		setup: (config, inputTypes) => ({ duration: inputTypes.length / config.inputFramerate }),
+		customAdapters: [],
 		getOutputs: (config, inputTypes) => [
 			/** @type {MediaOperatorDefinedOutput<VideoMediaType, ImageMediaType[]>} */ ({
 				type: new VideoMediaType(inputTypes[0].width, inputTypes[0].height, config.outputFramerate, config.duration),
@@ -182,9 +183,10 @@ class VideoMediaType extends MediaType {
 	/** @type {MediaOperatorDefinition<{ width: number, height: number }, {}, [VideoMediaType]>} */
 	let mo_video_resize = {
 		inputConfig: new ExactSequenceInputConfig(app, [
-			{ type: new VideoMediaType(1920, 1080, 60, 1), matcher: (type) => true }
+			{ type: new VideoMediaType(1920, 1080, 60, 1), matcher: (type) => (console.log(type), true) }
 		]),
 		setup: (config, inputTypes) => ({}),
+		customAdapters: [],
 		getOutputs: (config, inputTypes) => [
 			/** @type {MediaOperatorDefinedOutput<VideoMediaType, [VideoMediaType]>} */ ({
 				type: new VideoMediaType(config.width, config.height, inputTypes[0].framerate, inputTypes[0].duration),
@@ -239,4 +241,19 @@ class VideoMediaType extends MediaType {
 			height: clamp(d.height, 1)
 		}))
 	);
+	app.registerCustomAdapter("img_resize", (config, inputTypes, newIdx, newType) => {
+		if (newType instanceof VideoMediaType) {
+			let configObj = Utils.obj(config, ["width", "height"]);
+			let width = clamp(configObj.width, 1);
+			let height = clamp(configObj.height, 1);
+			return {
+				operator: mo_video_resize,
+				config: { width, height },
+				inputConfig: new ExactSequenceInputConfig(app, [
+					{ type: newType, matcher: (type) => true }
+				]).toJSON()
+			};
+		}
+		return null;
+	});
 })();
