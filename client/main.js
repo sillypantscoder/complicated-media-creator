@@ -54,7 +54,8 @@ class Connection {
 	 */
 	static getPath(zoom, sourcePos, destPos) {
 		// Find path points
-		let ctrlPointDist = 100 * zoom;
+		let lineDist = dist(sourcePos, destPos);
+		let ctrlPointDist = Math.min(100 * zoom, lineDist/2);
 		let p1 = [sourcePos.x, sourcePos.y];
 		let p2 = [sourcePos.x, sourcePos.y + ctrlPointDist];
 		let p3 = [destPos.x, destPos.y - ctrlPointDist];
@@ -79,6 +80,7 @@ class Connection {
 			if (this.element.getAttribute("stroke")=="white") this.element.setAttribute("stroke", "red");
 		}
 	}
+	/** @returns {boolean} */
 	checkValid() {
 		let srcType = this.sourceOp.currentState.outputs[this.sourceOutputIdx].type;
 		let destType = this.destOp.currentState.inputs.getInputTypes()[this.destInputIdx];
@@ -111,6 +113,12 @@ class MediaCreatorApp {
 		this.viewport_y_indicator.setAttribute("fill", "none");
 		this.viewport_y_indicator.setAttribute("stroke", "#444");
 		this.viewport_y_indicator.setAttribute("stroke-width", "8");
+		this.run_all_btn = (() => {
+			let e = document.createElement("div");
+			e.innerHTML = `<button class="theme-btn" style="background: #EEE; font-size: 0.875em;"><svg style="width: 1.5em;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="#22F"></circle><g><rect x="8.5" y="1" width="3" height="18" fill="#22F" id="bar9795233428324333"></rect><use href="#bar9795233428324333" style="transform-origin: center; transform: rotate(45deg);"></use><use href="#bar9795233428324333" style="transform-origin: center; transform: rotate(90deg);"></use><use href="#bar9795233428324333" style="transform-origin: center; transform: rotate(135deg);"></use></g><path d="M 8 6 L 8 14 L 13 10 Z" fill="#EEE"></path></svg><span style="display: inline-block; vertical-align: middle; color: #22F; font-weight: bold; transform: scaleX(0.75); margin: 0 -0.25em;">ALL</span></button>`;
+			e.children[0].addEventListener("click", () => this.runAllOutputs());
+			return e;
+		})();
 		/** @type {{ config: ?, operator: MediaOperatorDefinition<?, ?, ?> }[]} */
 		this.all_palette_items = [];
 		/** @type {OperatorSerializer<?, ?>[]} */
@@ -140,6 +148,7 @@ class MediaCreatorApp {
 		operator.updateElementPreviewAndInputs();
 		operator.updateElementOutputs();
 		operator.updateElementPos();
+		this.updateRunAllButton();
 	}
 	/** @param {MediaOperatorInstance<?, ?, ?>} operator */
 	removeOperator(operator) {
@@ -153,6 +162,7 @@ class MediaCreatorApp {
 		});
 		if (this.operators.includes(operator)) this.operators.splice(this.operators.indexOf(operator), 1);
 		operator.element.parent.remove();
+		this.updateRunAllButton();
 	}
 	/** @param {Connection} connection */
 	addConnection(connection, suppressOnConfigUpdated = false) {
@@ -161,6 +171,7 @@ class MediaCreatorApp {
 		connection.updateElement(this.viewport);
 		if (!suppressOnConfigUpdated) this.onInputConfigUpdated(connection.destOp);
 		else connection.destOp.updateElementOutputs();
+		this.updateRunAllButton();
 	}
 	/** @param {Connection} connection */
 	removeConnection(connection, suppressOnDetached = false) {
@@ -168,6 +179,7 @@ class MediaCreatorApp {
 		connection.element.remove();
 		if (!suppressOnDetached) this.onDetached(connection.destOp, connection.destInputIdx);
 		else this.onInputConfigUpdated(connection.destOp);
+		this.updateRunAllButton();
 	}
 	/** @param {File} file */
 	async addFile(file) {
@@ -242,7 +254,19 @@ class MediaCreatorApp {
 		this.connections.forEach((v) => v.updateElement(this.viewport));
 		// origin indicators
 		this.viewport_x_indicator.setAttribute("d", `M ${this.viewport.x} 0 L ${this.viewport.x} ${window.innerHeight}`);
-		this.viewport_y_indicator.setAttribute("d", `M 0 ${this.viewport.y} L ${window.innerHeight} ${this.viewport.y}`);
+		this.viewport_y_indicator.setAttribute("d", `M 0 ${this.viewport.y} L ${window.innerWidth} ${this.viewport.y}`);
+		// run all button
+		this.updateRunAllButton();
+	}
+	updateRunAllButton() {
+		let newVisibility = this.currentTask == null &&
+			this.operators.some((v) => v.currentState.outputs.some((w) => w.needsUpdate)) &&
+			this.connections.every((v) => v.checkValid());
+		if (this.run_all_btn.isConnected) {
+			if (newVisibility == false) this.run_all_btn.remove();
+		} else {
+			if (newVisibility == true) document.querySelector("footer")?.appendChild(this.run_all_btn);
+		}
 	}
 	/**
 	 * @param {MediaOperatorInstance<?, ?, ?>} srcOp
@@ -414,6 +438,49 @@ class MediaCreatorApp {
 			}
 		}
 		return false;
+	}
+	runAllOutputs() {
+		/** @type {MediaOperatorInstance<?, ?, ?>[]} */
+		let operators = [];
+		// Helper functions!
+		/** @param {{ op: MediaOperatorInstance<?, ?, ?>, i: number }} output */
+		const isOutputAvailableYet = (output) => {
+			if (output.op.currentState.outputs[output.i].needsUpdate == false) return true;
+			if (operators.some((v) => v == output.op)) return true;
+			return false;
+		}
+		/** @param {{ op: MediaOperatorInstance<?, ?, ?>, i: number }} input */
+		const isInputAvailableYet = (input) => {
+			let connection = this.connections.find((v) => v.destOp == input.op && v.destInputIdx == input.i);
+			if (connection == undefined) return false;
+			return isOutputAvailableYet({ op: connection.sourceOp, i: connection.sourceOutputIdx });
+		}
+		/** @param {MediaOperatorInstance<?, ?, ?>} op */
+		const canOperatorBeAdded = (op) => {
+			for (let i = 0; i < op.currentState.inputs.getInputTypes().length; i++) {
+				if (! isInputAvailableYet({ op, i })) return false;
+			}
+			return true;
+		}
+		// In each wave, find new operators whose inputs are all available
+		let done = false;
+		while (! done) {
+			done = true;
+			for (let op of this.operators) {
+				if (operators.includes(op)) continue;
+				if (canOperatorBeAdded(op)) {
+					// add all outputs for this operator
+					operators.push(op);
+					done = false;
+				}
+			}
+		}
+		// Queue all outputs in order
+		for (let op of operators) {
+			for (let [i, v] of op.currentState.outputs.entries()) {
+				if (v.needsUpdate) this.requestTask(new UpdateOutputValueTask(this, op, i));
+			}
+		}
 	}
 	// TOUCHES
 	/**
@@ -680,6 +747,7 @@ class UpdateOutputValueTask extends CMCTask {
 	}
 	getTitle() { return `Update "${this.operator.getTitle()}"`; }
 	run() {
+		this.operator.updateElementOutputs();
 		// Get values and ensure there are no nulls
 		let values = this.app.getActualValuesForOperatorInputs(this.operator);
 		/** @type {MediaValueHash<?>[]} */
@@ -721,7 +789,7 @@ class TrackedTouch {
 	 * @param {Point} newPos
 	 */
 	updatePos(newPos) {
-		if (newPos.x == this.x || newPos.y == this.y) return;
+		if (newPos.x == this.x && newPos.y == this.y) return;
 		this.mode.onMove(this.x, this.y, newPos.x, newPos.y)
 		this.x = newPos.x
 		this.y = newPos.y
@@ -861,6 +929,7 @@ class ClickOrMoveOperatorTouchMode extends TouchMode {
 		super(touch);
 		this.operator = operator;
 		this.movement = 0;
+		this.operatorPos = { x: operator.pos.x, y: operator.pos.y };
 	}
 	/**
 	 * @param {number} previousX
@@ -869,12 +938,15 @@ class ClickOrMoveOperatorTouchMode extends TouchMode {
 	 * @param {number} newY
 	 */
 	onMove(previousX, previousY, newX, newY) {
+		// calculate movement
 		let dx = newX - previousX;
 		let dy = newY - previousY;
 		this.movement += Math.hypot(dx, dy);
+		this.operatorPos.x += dx/this.touch.app.viewport.zoom;
+		this.operatorPos.y += dy/this.touch.app.viewport.zoom;
 		// move operator
-		this.operator.pos.x += dx/this.touch.app.viewport.zoom;
-		this.operator.pos.y += dy/this.touch.app.viewport.zoom;
+		this.operator.pos.x = Math.round(this.operatorPos.x);
+		this.operator.pos.y = Math.round(this.operatorPos.y);
 		this.touch.app.updateViewport();
 	}
 	/**

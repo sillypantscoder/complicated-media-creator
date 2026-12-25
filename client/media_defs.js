@@ -410,7 +410,7 @@ class MediaOperatorInstance {
 	 */
 	constructor(app, pos, operator, initialConfig) {
 		this.app = app;
-		this.pos = pos;
+		this.pos = { x: Math.round(pos.x), y: Math.round(pos.y) };
 		this.operator = operator;
 		this.element = MediaOperatorInstance.createElement();
 		// setup current state
@@ -499,13 +499,15 @@ class MediaOperatorInstance {
 			e.innerHTML = `<div style="background: ${a.color}; color: ${a.whiteText ? "white" : "black"}; padding: 0.5em; text-align: center;"></div><div style="border-bottom-left-radius: 0.5em; border-bottom-right-radius: 0.5em; background: color-mix(in srgb, ${a.color}, black); padding: 0.25em; display: flex; flex-direction: row; justify-content: space-evenly; align-items: center;"><button class="theme-btn"></button><canvas width="1" height="1" style="margin: 0.25em; height: 1.5em; width: auto;"></canvas><span><button class="theme-btn" style="display: block; margin-top: 0.125em; margin-bottom: 0; padding: 0.125em; width: 1em; height: 1em; line-height: 0;"><svg viewBox="0 0 10 10"><path d="M 1 2 L 2 1 L 5 4 L 8 1 L 9 2 L 6 5 L 9 8 L 8 9 L 5 6 L 2 9 L 1 8 L 4 5 Z" /></svg></button><button class="theme-btn" style="margin-bottom: 0.125em; padding: 0.125em; width: 1em; height: 1em; line-height: 0;"><svg viewBox="0 0 10 10"><path d="M 1 4 L 1 1 L 4 1 L 4 2 L 2 2 L 2 4 Z M 6 1 L 9 1 L 9 4 L 8 4 L 8 2 L 6 2 Z M 9 6 L 9 9 L 6 9 L 6 8 L 8 8 L 8 6 Z M 4 9 L 1 9 L 1 6 L 2 6 L 2 8 L 4 8 Z" /></svg></button></span></div>`;
 			e.children[0].textContent = a.text;
 			// recalc button
-			let canGenerateThisOutput = canGenerateOutputs && !this.app.hasTaskWhere((t) => t instanceof UpdateOutputValueTask, (t) => t.operator == this && t.outputNo == idx);
+			let willGenerateThisOutput = this.app.hasTaskWhere((t) => t instanceof UpdateOutputValueTask, (t) => t.operator == this && t.outputNo == idx);
+			let currentlyGeneratingThisOutput = this.app.currentTask != null && this.app.currentTask.task instanceof UpdateOutputValueTask && this.app.currentTask.task.operator == this && this.app.currentTask.task.outputNo == idx;
+			let canGenerateThisOutput = canGenerateOutputs && !willGenerateThisOutput;
 			{
-				let recalcButtonBackground = canGenerateThisOutput ? (output.needsUpdate ? "#BBF" : "#EEE") : "#AAA";
-				let recalcButtonAccent = canGenerateThisOutput ? (output.needsUpdate ? "#22F" : "#004") : "#999";
+				let recalcButtonBackground = canGenerateThisOutput ? (output.needsUpdate ? "#BBF" : "#EEE") : (willGenerateThisOutput ? "#FF4" : "#AAA");
+				let recalcButtonAccent =     canGenerateThisOutput ? (output.needsUpdate ? "#22F" : "#004") : (willGenerateThisOutput ? "#050" : "#999");
 				let barID = String(Math.random()).substring(2);
 				e.children[1].children[0].setAttribute("style", `background: ${recalcButtonBackground};`);
-				e.children[1].children[0].innerHTML = `<svg style="width: 1.5em;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="${recalcButtonAccent}" /><g><rect x="8.5" y="1" width="3" height="18" fill="${recalcButtonAccent}" id="bar${barID}" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(45deg);" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(90deg);" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(135deg);" /></g><path d="M 8 6 L 8 14 L 13 10 Z" fill="${recalcButtonBackground}" /></svg>`
+				e.children[1].children[0].innerHTML = `<svg style="width: 1.5em;" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="${recalcButtonAccent}" /><g>${currentlyGeneratingThisOutput?`<animateTransform attributeName="transform" type="rotate" from="0 10 10" to="360 10 10" dur="3s" repeatCount="indefinite"></animateTransform>`:``}<rect x="8.5" y="1" width="3" height="18" fill="${recalcButtonAccent}" id="bar${barID}" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(45deg);" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(90deg);" /><use href="#bar${barID}" style="transform-origin: center; transform: rotate(135deg);" /></g><path d="M 8 6 L 8 14 L 13 10 Z" fill="${recalcButtonBackground}" /></svg>`
 			}
 			if (canGenerateThisOutput) e.children[1].children[0].addEventListener("click", () => this.app.requestTask(new UpdateOutputValueTask(this.app, this, idx)));
 			else e.children[1].children[0].setAttribute("disabled", "true");

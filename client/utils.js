@@ -93,8 +93,8 @@ class Utils {
 	static roundToSignificantDigitsBinary(num, bits) {
 		if (num === 0) return 0;
 		var exponent = Math.floor(Math.log2(Math.abs(num)));
-		var shift = Math.pow(2, bits - 1 - exponent);
-		return Math.round(num * shift) / shift;
+		var precision = Math.pow(2, bits - 1 - exponent);
+		return Math.round(num * precision) / precision;
 	}
 	/**
 	 * @template {string} T
