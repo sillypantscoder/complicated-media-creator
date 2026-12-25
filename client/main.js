@@ -181,26 +181,9 @@ class MediaCreatorApp {
 		else this.onInputConfigUpdated(connection.destOp);
 		this.updateRunAllButton();
 	}
-	/** @param {File} file */
-	async addFile(file) {
-		// probe with ffmpeg
-		let probeResult = await FFmpegAccessor.do_probe(file);
-		// attempt to parse
-		let decodedValue = await Promise.any(this.upload_handlers.map((h) => new Promise((/** @type {(value: MediaValue<?>) => void} */ resolve, reject) => {
-			let p = h(file, probeResult);
-			if (p == null) return reject();
-			p.then(resolve);
-			p.onCrash.push(reject);
-		})));
-		let valueHash = await decodedValue.saveAndHash();
-		// add to scene
-		let operator = new MediaOperatorInstance(this, { x: 0, y: 0 }, mo_file, { filename: file.name, valueHash });
-		app.addOperator(operator);
-		this.afterAction();
-	}
 	addDragAndDropEventListeners() {
 		window.addEventListener("dragover", (e) => e.preventDefault());
-		window.addEventListener("drop", (e) => (e.preventDefault(), [...e.dataTransfer?.files ?? []]).forEach((f) => this.addFile(f)));
+		window.addEventListener("drop", (e) => (e.preventDefault(), [...e.dataTransfer?.files ?? []]).forEach((f) => this.requestTask(new UploadFileTask(this, f))));
 	}
 	afterAction() {
 		this.undo_stack.push(this.save());
@@ -260,7 +243,7 @@ class MediaCreatorApp {
 	}
 	updateRunAllButton() {
 		let newVisibility = this.currentTask == null &&
-			this.operators.some((v) => v.currentState.outputs.some((w) => w.needsUpdate)) &&
+			this.operators.some((v) => v.currentState.outputs.some((w, i) => w.needsUpdate && !this.hasTaskWhere((t) => t instanceof UpdateOutputValueTask, (t) => t.operator == v && t.outputNo == i))) &&
 			this.connections.every((v) => v.checkValid());
 		if (this.run_all_btn.isConnected) {
 			if (newVisibility == false) this.run_all_btn.remove();
@@ -392,6 +375,7 @@ class MediaCreatorApp {
 			this.advanceTask();
 		}
 		task.onQueue();
+		this.updateRunAllButton();
 	}
 	advanceTask() {
 		if (this.currentTask == null) return;
@@ -399,7 +383,7 @@ class MediaCreatorApp {
 		this.currentTask.element.children[0].children[0].textContent = this.currentTask.task.getTitle();
 		let dt = Date.now() - this.currentTask.startTime;
 		let progress = this.currentTask.task.progress.progress;
-		let eta_ms = (dt == 0 || progress == 0 || progress == 1) ? undefined : 2*dt*(1-progress)/progress;
+		let eta_ms = (dt == 0 || progress == 0 || progress == 1) ? undefined : 1.5*dt*(1-progress)/progress;
 		this.currentTask.element.children[0].children[1].innerHTML = `<span style="opacity: 0.75;">${this.currentTask.queue.length>0 ? `${this.currentTask.queue.length} queued - ` : ""}${eta_ms == undefined ? "" : `ETA ${Utils.formatDuration(Math.ceil(eta_ms/1000))} - `}</span>${Math.round(progress*1000)/10}%`;
 		this.currentTask.element.children[1].setAttribute("style", `--progress: ${progress};`);
 		// handle task
@@ -729,6 +713,49 @@ class CMCTask {
 	/** @param {T} result */
 	finish(result) { throw new Error("Cannot finish base task"); }
 	afterFinish() {}
+}
+/** @extends {CMCTask<MediaValueHash<?>>} */
+class UploadFileTask extends CMCTask {
+	/**
+	 * @param {MediaCreatorApp} app
+	 * @param {File} file
+	 */
+	constructor(app, file) {
+		super(app);
+		this.file = file;
+	}
+	onQueue() {}
+	getTitle() { return `Upload "${this.file.name}"`; }
+	run() {
+		let p = new Progress();
+		// probe with ffmpeg
+		FFmpegAccessor.do_probe(this.file).then(async (probeResult) => {
+			// attempt to parse with any upload handler
+			for (let h of this.app.upload_handlers) {
+				let p2 = h(this.file, probeResult);
+				if (p2 == null) continue;
+				p2.onProgressUpdated.push((pv) => p.setProgress(pv));
+				try {
+					let value = await p2.promise;
+					// The upload completed successfully!
+					p.setResult(await value.saveAndHash());
+				} catch {
+					// The upload failed, continue to next handler
+				}
+			}
+		});
+		return p;
+	}
+	/** @param {MediaValueHash<?>} result */
+	finish(result) {
+		// add uploaded file to scene
+		let operator = new MediaOperatorInstance(this.app, { x: 0, y: 0 }, mo_file, { filename: this.file.name, valueHash: result });
+		this.app.addOperator(operator);
+		this.app.afterAction();
+	}
+	afterFinish() {
+		this.app.updateRunAllButton();
+	}
 }
 /** @extends {CMCTask<MediaValueHash<?>>} */
 class UpdateOutputValueTask extends CMCTask {
