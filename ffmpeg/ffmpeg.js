@@ -8,24 +8,24 @@
  *
  * @example
  * ```ts
- * const ffmpeg = new FFmpeg();
+ * const ffmpeg = new FFmpegWASM();
  * ```
  */
-class FFmpeg {
+class FFmpegWASM {
 	static MIME_TYPE_JAVASCRIPT = "text/javascript";
 	static MIME_TYPE_WASM = "application/wasm";
 	static CORE_VERSION = "0.12.9";
 	static CORE_URL = new URL(`/ffmpeg/core.js`, location.href).href;
-	static WASM_URL = `https://unpkg.com/@ffmpeg/core@${FFmpeg.CORE_VERSION}/dist/umd/ffmpeg-core.wasm`;
+	static WASM_URL = `https://unpkg.com/@ffmpeg/core@${FFmpegWASM.CORE_VERSION}/dist/umd/ffmpeg-core.wasm`;
 
 	static ERROR_NOT_LOADED = new Error("ffmpeg is not loaded, call `await ffmpeg.load()` first");
 	static ERROR_TERMINATED = new Error("called FFmpeg.terminate()");
 
 	static create() {
-		var f = new FFmpeg()
+		var f = new FFmpegWASM()
 		f.load(new URL("/ffmpeg/worker.js", location.href), {
-			coreURL: FFmpeg.CORE_URL,
-			wasmURL: FFmpeg.WASM_URL,
+			coreURL: FFmpegWASM.CORE_URL,
+			wasmURL: FFmpegWASM.WASM_URL,
 			workerURL: new URL("/ffmpeg/worker.js", location.href).href
 		})
 		return f;
@@ -103,10 +103,10 @@ class FFmpeg {
 		/** @type {AbortSignal | undefined} */ signal = undefined
 	) => {
 		if (!this.#worker) {
-			return Promise.reject(FFmpeg.ERROR_NOT_LOADED);
+			return Promise.reject(FFmpegWASM.ERROR_NOT_LOADED);
 		}
 		return new Promise((resolve, reject) => {
-			const id = FFmpeg.getMessageID();
+			const id = FFmpegWASM.getMessageID();
 			this.#worker && this.#worker.postMessage({ id, type, data }, trans);
 			this.#resolves[id] = resolve;
 			this.#rejects[id] = reject;
@@ -183,7 +183,7 @@ class FFmpeg {
 		 */
 		timeout = -1,
 		/** @type {AbortSignal | undefined} */ signal = undefined
-	) => this.#send("EXEC", { args, timeout }, undefined, signal);
+	) => this.#send("EXEC", { args, timeout }, undefined, (console.log('ffmpeg', args), signal));
 	/**
 	 * Execute ffprobe command.
 	 *
@@ -221,7 +221,7 @@ class FFmpeg {
 		const ids = Object.keys(this.#rejects);
 		// rejects all incomplete Promises.
 		for (const id of ids) {
-			this.#rejects[id](FFmpeg.ERROR_TERMINATED);
+			this.#rejects[id](FFmpegWASM.ERROR_TERMINATED);
 			delete this.#rejects[id];
 			delete this.#resolves[id];
 		}

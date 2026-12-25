@@ -111,7 +111,6 @@ class VideoMediaType extends MediaType {
 		FFmpegAccessor.do_extractOneStream(file, videoStream, (time) => p.setProgress(time/duration)).then((resultBlob) => {
 			p.setResult(new MediaValue(type, resultBlob));
 		});
-		p.debug();
 		return p;
 	});
 	/** @type {MediaOperatorDefinition<{ inputFramerate: number, outputFramerate: number }, { duration: number }, ImageMediaType[]>} */

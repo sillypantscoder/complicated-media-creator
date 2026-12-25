@@ -382,36 +382,66 @@ class CMCDialog {
 	}
 }
 
+/**
+ * @interface
+ * @typedef {{ on: (event: "log", callback: (event: LogEvent) => void) => void, off: (event: "log", callback: (event: LogEvent) => void) => void, writeFile: (path: string, data: Uint8Array) => Promise<void>, readFile: (path: string) => Promise<Uint8Array<?>>, deleteFile: (path: string) => Promise<void>, ffprobe: (args: string[]) => Promise<number>, exec: (args: string[]) => Promise<number> }} FFmpegInterface
+ */
+/**
+ * @typedef {{ priority: number, loaded: Promise<void>, accessor: FFmpegInterface }} FFmpegInterfaceEntry
+ */
 class FFmpegAccessor {
-	static FFMPEG = (() => {
-		var f = FFmpeg.create()
-		f.on("log", (e) => {
-			console.log(e.type, e.message)
-		})
-		return f;
-	})();
-	static LOCK = (() => {
-		var lock = Promise.resolve()
-		/** @type {(() => void) | null} */
-		var resolver = null
-		return {
-			acquire: async () => {
-				await lock;
-				await new Promise(function loop(resolve) { if (FFmpegAccessor.FFMPEG.loaded) resolve(0); else requestAnimationFrame(loop.bind(null, resolve)); });
-				lock = new Promise((resolve) => resolver = resolve)
-			},
-			unlock: () => {
-				if (resolver == null) throw new Error("Lock is already unlocked")
-				resolver()
-				resolver = null;
+	/** @type {FFmpegInterfaceEntry[]} */
+	static INSTANCES = [
+		(() => {
+			var f = FFmpegWASM.create()
+			f.on("log", (e) => {
+				console.log(e.type, e.message)
+			})
+			return {
+				priority: 0,
+				loaded: (async () => {
+					while (true) {
+						if (f.loaded) return;
+						await new Promise((resolve) => requestAnimationFrame(resolve));
+					}
+				})(),
+				accessor: f
+			};
+		})()
+	];
+	/** @returns {{ ffmpeg: FFmpegInterface, unlock: () => void }} */
+	static acquire = (() => {
+		/** @type {Map<FFmpegInterfaceEntry, Promise<FFmpegInterfaceEntry>>} */
+		var locks = new Map();
+		return async () => {
+			// find highest priority interface
+			/** @type {FFmpegInterfaceEntry[]} */
+			let candidates = this.INSTANCES.toSorted((a, b) => b.priority - a.priority);
+			let ffmpeg = candidates[0];
+			if (ffmpeg == undefined) {
+				// wait for one to become available
+				ffmpeg = await Promise.any(locks.values());
+			} else {
+				// wait for selected instance to become available
+				await ffmpeg.loaded;
+				await locks.get(ffmpeg);
 			}
+			// lock this instance, and return unlocker
+			/** @type {() => void} */
+			let resolver = () => void 0;
+			locks.set(ffmpeg, new Promise((resolve) => resolver = () => {
+				resolve(ffmpeg);
+				locks.delete(ffmpeg);
+			}));
+			return { ffmpeg: ffmpeg.accessor, unlock: resolver };
 		}
 	})();
 	/**
+	 * @param {FFmpegInterface} ffmpeg
 	 * @param {(time: number) => void} callback
 	 * @returns {() => void} Function that removes the callback
 	 */
-	static addProgressCallback(callback) {
+	static addProgressCallback(ffmpeg, callback) {
 		var func = (/** @type {{ message: string }} */ e) => {
 			if (e.message.startsWith("frame=")) {
 				var timeData = e.message.split(" ").filter((v) => v.startsWith("time="))
@@ -421,25 +451,25 @@ class FFmpegAccessor {
 				}
 			}
 		}
-		this.FFMPEG.on("log", func);
-		return () => this.FFMPEG.off("log", func);
+		ffmpeg.on("log", func);
+		return () => ffmpeg.off("log", func);
 	}
 	/**
 	 * @typedef {{ globalIndex: number, streamIndex: number, type: "video", width: number, height: number, framerate: number } | { globalIndex: number, streamIndex: number, type: "audio", channels: number, layout_name: string }} FFmpegStreamDef
 	 * @param {Blob} blob
 	 */
 	static async do_probe(blob) {
-		await this.LOCK.acquire();
+		let { ffmpeg, unlock } = await this.acquire();
 		// probe the file
-		this.FFMPEG.writeFile("/probe", new Uint8Array(await blob.arrayBuffer()));
-		await this.FFMPEG.ffprobe(["-show_entries", "format=duration", "-of", "json", "/probe", "-o", "/probe1.txt"]);
-		var duration = Number(JSON.parse(new TextDecoder().decode(await this.FFMPEG.readFile("/probe1.txt"))).format?.duration);
-		await this.FFMPEG.deleteFile("/probe1.txt");
-		if (Number.isNaN(duration)) return (this.LOCK.unlock(), null);
-		await this.FFMPEG.ffprobe(["-show_entries", "stream=index,codec_type,width,height,r_frame_rate,channels,channel_layout,channel_layout:stream_disposition", "-of", "json", "/probe", "-o", "/probe2.txt"]);
-		var probe2Output = JSON.parse(new TextDecoder().decode(await this.FFMPEG.readFile("/probe2.txt"))).streams;
-		await this.FFMPEG.deleteFile("/probe2.txt");
-		await this.FFMPEG.deleteFile("/probe");
+		ffmpeg.writeFile("probe", new Uint8Array(await blob.arrayBuffer()));
+		await ffmpeg.ffprobe(["-show_entries", "format=duration", "-of", "json", "probe", "-o", "probe1.txt"]);
+		var duration = Number(JSON.parse(new TextDecoder().decode(await ffmpeg.readFile("probe1.txt"))).format?.duration);
+		await ffmpeg.deleteFile("probe1.txt");
+		if (Number.isNaN(duration)) return (unlock(), null);
+		await ffmpeg.ffprobe(["-show_entries", "stream=index,codec_type,width,height,r_frame_rate,channels,channel_layout,channel_layout:stream_disposition", "-of", "json", "probe", "-o", "probe2.txt"]);
+		var probe2Output = JSON.parse(new TextDecoder().decode(await ffmpeg.readFile("probe2.txt"))).streams;
+		await ffmpeg.deleteFile("probe2.txt");
+		await ffmpeg.deleteFile("probe");
 		// Parse stream list
 		/** @type {FFmpegStreamDef[]} */
 		var streams = []
@@ -463,7 +493,7 @@ class FFmpegAccessor {
 				console.warn("Unknown stream type:", type)
 			}
 		}
-		this.LOCK.unlock();
+		unlock();
 		return { duration, streams };
 	}
 	/**
@@ -472,20 +502,20 @@ class FFmpegAccessor {
 	 * @param {(time: number) => void} onProgress
 	 */
 	static async do_extractOneStream(blob, stream, onProgress) {
-		await this.LOCK.acquire();
+		let { ffmpeg, unlock } = await this.acquire();
 		// listen for progress events
-		let removeCallback = this.addProgressCallback(onProgress);
+		let removeCallback = this.addProgressCallback(ffmpeg, onProgress);
 		// call ffmpeg
-		await this.FFMPEG.writeFile("/to_extract", new Uint8Array(await blob.arrayBuffer()));
-		let outputFilename = `/output.${{ "audio": "mp3", "video": "mp4" }[stream.type]}`;
-		await this.FFMPEG.exec(["-i", "/to_extract", "-map", `0:${stream.type[0]}:${stream.streamIndex}`, outputFilename]);
+		await ffmpeg.writeFile("to_extract", new Uint8Array(await blob.arrayBuffer()));
+		let outputFilename = `output.${{ "audio": "mp3", "video": "mp4" }[stream.type]}`;
+		await ffmpeg.exec(["-i", "to_extract", "-map", `0:${stream.type[0]}:${stream.streamIndex}`, outputFilename]);
 		// get file + cleanup
-		let resultFile = new Blob([await this.FFMPEG.readFile(outputFilename)], { type: { "audio": "audio/mpeg", "video": "video/mp4" }[stream.type] });
-		await this.FFMPEG.deleteFile("/to_extract");
-		await this.FFMPEG.deleteFile(outputFilename);
+		let resultFile = new Blob([await ffmpeg.readFile(outputFilename)], { type: { "audio": "audio/mpeg", "video": "video/mp4" }[stream.type] });
+		await ffmpeg.deleteFile("to_extract");
+		await ffmpeg.deleteFile(outputFilename);
 		// finish
 		removeCallback();
-		this.LOCK.unlock();
+		unlock();
 		return resultFile;
 	}
 	/**
@@ -495,22 +525,22 @@ class FFmpegAccessor {
 	 * @param {(time: number) => void} onProgress
 	 */
 	static async do_videoFromImages(images, inputFramerate, outputFramerate, onProgress) {
-		await this.LOCK.acquire();
+		let { ffmpeg, unlock } = await this.acquire();
 		// listen for progress events
-		let removeCallback = this.addProgressCallback(onProgress);
+		let removeCallback = this.addProgressCallback(ffmpeg, onProgress);
 		// write files
 		let imageIDLen = images.length.toString().length;
-		let imageFiles = images.map((v, i) => "/to_combine_" + i.toString().padStart(imageIDLen, '0') + ".png");
-		for (let i = 0; i < images.length; i++) await this.FFMPEG.writeFile(imageFiles[i], new Uint8Array(await images[i].arrayBuffer()));
+		let imageFiles = images.map((v, i) => "to_combine_" + i.toString().padStart(imageIDLen, '0') + ".png");
+		for (let i = 0; i < images.length; i++) await ffmpeg.writeFile(imageFiles[i], new Uint8Array(await images[i].arrayBuffer()));
 		// call ffmpeg
-		await this.FFMPEG.exec(["-framerate", inputFramerate.toString(), "-i", `/to_combine_%${imageIDLen.toString().padStart(2, '0')}d.png`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", outputFramerate.toString(), "/output.mp4"]);
+		await ffmpeg.exec(["-framerate", inputFramerate.toString(), "-i", `to_combine_%${imageIDLen.toString().padStart(2, '0')}d.png`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", outputFramerate.toString(), "output.mp4"]);
 		// get result + cleanup
-		let resultFile = new Blob([await this.FFMPEG.readFile("/output.mp4")], { type: "video/mp4" });
-		for (let i = 0; i < images.length; i++) await this.FFMPEG.deleteFile(imageFiles[i]);
-		await this.FFMPEG.deleteFile("/output.mp4");
+		let resultFile = new Blob([await ffmpeg.readFile("output.mp4")], { type: "video/mp4" });
+		for (let i = 0; i < images.length; i++) await ffmpeg.deleteFile(imageFiles[i]);
+		await ffmpeg.deleteFile("output.mp4");
 		// finish
 		removeCallback();
-		this.LOCK.unlock();
+		unlock();
 		return resultFile;
 	}
 	/**
@@ -520,20 +550,110 @@ class FFmpegAccessor {
 	 * @param {(time: number) => void} onProgress
 	 */
 	static async do_resizeVideo(video, width, height, onProgress) {
-		await this.LOCK.acquire();
+		let { ffmpeg, unlock } = await this.acquire();
 		// listen for progress events
-		let removeCallback = this.addProgressCallback(onProgress);
+		let removeCallback = this.addProgressCallback(ffmpeg, onProgress);
 		// call ffmpeg
-		await this.FFMPEG.writeFile("/to_resize.mp4", new Uint8Array(await video.arrayBuffer()));
-		// ffmpeg -i input.mp4 -vf "scale=${width}:${height}" output.mp4
-		await this.FFMPEG.exec(["-i", "/to_resize.mp4", "-vf", `scale=${width}:${height}`, "-c:a", "copy", "/output.mp4"]);
+		await ffmpeg.writeFile("to_resize.mp4", new Uint8Array(await video.arrayBuffer()));
+		await ffmpeg.exec(["-i", "to_resize.mp4", "-vf", `scale=${width}:${height}`, "-c:a", "copy", "output.mp4"]);
 		// get result + cleanup
-		let resultFile = new Blob([await this.FFMPEG.readFile("/output.mp4")], { type: "video/mp4" });
-		await this.FFMPEG.deleteFile("/to_resize.mp4");
-		await this.FFMPEG.deleteFile("/output.mp4");
+		let resultFile = new Blob([await ffmpeg.readFile("output.mp4")], { type: "video/mp4" });
+		await ffmpeg.deleteFile("to_resize.mp4");
+		await ffmpeg.deleteFile("output.mp4");
 		// finish
 		removeCallback();
-		this.LOCK.unlock();
+		unlock();
 		return resultFile;
+	}
+}
+/** @implements {FFmpegInterface} */
+class ExternalFFmpegInstance {
+	/** @param {URL} baseURL */
+	constructor(baseURL) {
+		this.baseURL = baseURL;
+		/** @type {((event: LogEvent) => void)[]} */
+		this.logCallbacks = [];
+	}
+	/** @param {URL} baseURL */
+	static load(baseURL) {
+		let instance = new ExternalFFmpegInstance(baseURL);
+		FFmpegAccessor.INSTANCES.push({
+			priority: 1,
+			loaded: Promise.resolve(),
+			accessor: instance
+		});
+	}
+	/**
+	 * @param {string} event
+	 * @param {(e: LogEvent) => void} callback
+	 */
+	on(event, callback) {
+		this.logCallbacks.push(callback);
+	}
+	/**
+	 * @param {string} event
+	 * @param {(e: LogEvent) => void} callback
+	 */
+	off(event, callback) {
+		if (this.logCallbacks.includes(callback)) this.logCallbacks.splice(this.logCallbacks.indexOf(callback), 1);
+	}
+	/**
+	 * @param {string} path
+	 * @param {Uint8Array<?>} data
+	 */
+	async writeFile(path, data) {
+		let url = new URL(this.baseURL);
+		url.searchParams.set("action", "write_file");
+		url.searchParams.set("path", path);
+		await fetch(url, {
+			method: "POST",
+			body: data
+		});
+	}
+	/**
+	 * @param {string} path
+	 */
+	async deleteFile(path) {
+		let url = new URL(this.baseURL);
+		url.searchParams.set("action", "delete_file");
+		url.searchParams.set("path", path);
+		await fetch(url, {
+			method: "POST"
+		});
+	}
+	/**
+	 * @param {string} path
+	 */
+	async readFile(path) {
+		let url = new URL(this.baseURL);
+		url.searchParams.set("path", path);
+		let response = await fetch(url, {
+			method: "GET"
+		});
+		return await response.bytes();
+	}
+	/**
+	 * @param {string[]} args
+	 */
+	async ffprobe(args) {
+		let url = new URL(this.baseURL);
+		url.searchParams.set("action", "ffprobe");
+		let response = await fetch(url, {
+			method: "POST",
+			body: args.join("\n")
+		});
+		return response.ok ? 0 : 1;
+	}
+	/**
+	 * @param {string[]} args
+	 */
+	async exec(args) {
+		let url = new URL(this.baseURL);
+		url.searchParams.set("action", "ffmpeg");
+		let response = await fetch(url, {
+			method: "POST",
+			body: args.join("\n")
+		});
+		return response.ok ? 0 : 1;
 	}
 }
