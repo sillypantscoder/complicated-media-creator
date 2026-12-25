@@ -1,6 +1,8 @@
 from server_lib import HTTPServer, SafeDict, HTTPResponse, read_file, write_file, log
 import os
 import subprocess
+import typing
+import threading
 
 if os.path.exists("ffmpeg_server_files"):
 	[os.remove("ffmpeg_server_files/"+p) for p in os.listdir("ffmpeg_server_files")]
@@ -47,25 +49,55 @@ def fixPath(path: str):
 		parsed.append(segments[i])
 	return "/".join(parsed)
 
+class FFmpegActionState(typing.TypedDict):
+	logs: bytes
+	finished: None | int
+currentAction: FFmpegActionState = { "logs": b"", "finished": None }
+
+def getLogsFromCommand(proc: subprocess.Popen[bytes]):
+	if proc.stderr != None:
+		for line in proc.stderr:
+			currentAction["logs"] += line
+	currentAction["finished"] = proc.wait()
+
 class FFmpegServer(HTTPServer):
 	def get(self, path: str, query: SafeDict, headers: SafeDict, cookies: SafeDict) -> HTTPResponse:
 		if path == "/":
-			path = "ffmpeg_server_files/" + fixPath(query.get("path"))
-			if not os.path.isfile(path):
+			action = query.get("action")
+			if action == "get_file":
+				path = "ffmpeg_server_files/" + fixPath(query.get("path"))
+				if not os.path.isfile(path):
+					return {
+						"status": 400,
+						"headers": {
+							"Access-Control-Allow-Origin": "*"
+						},
+						"content": b"File Not Found"
+					}
+				print("[ffmpeg server] Reading file", path)
 				return {
-					"status": 400,
+					"status": 200,
 					"headers": {
 						"Access-Control-Allow-Origin": "*"
 					},
-					"content": b"File Not Found"
+					"content": read_file(path)
 				}
-			print("[ffmpeg server] Reading file", path)
+			elif action == "get_new_logs":
+				logs = currentAction["logs"]
+				currentAction["logs"] = b""
+				return {
+					"status": 200,
+					"headers": {
+						"Access-Control-Allow-Origin": "*"
+					},
+					"content": logs + (b"" if currentAction["finished"] == None else str(currentAction["finished"]).encode("UTF-8"))
+				}
 			return {
-				"status": 200,
+				"status": 400,
 				"headers": {
 					"Access-Control-Allow-Origin": "*"
 				},
-				"content": read_file(path)
+				"content": b"Unknown Action"
 			}
 		else: # 404 page
 			log("", "404 encountered: " + path)
@@ -94,7 +126,7 @@ class FFmpegServer(HTTPServer):
 					outputFile = "ffmpeg_server_files/" + fixPath(args[-1])
 					args = args[:-2]
 					print("[ffmpeg server] Running ffprobe", *args, f"[output file: {outputFile}]")
-					proc = subprocess.run([*FFPROBE_ARGS, *args], stdout=subprocess.PIPE)
+					proc = subprocess.run([*FFPROBE_ARGS, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 					write_file(outputFile, proc.stdout)
 				else:
 					return {
@@ -107,14 +139,17 @@ class FFmpegServer(HTTPServer):
 			elif action == "ffmpeg":
 				args = body.decode("UTF-8").split("\n")
 				print("[ffmpeg server] Running ffmpeg", *args)
-				subprocess.run([*FFMPEG_ARGS, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+				currentAction["logs"] = b""
+				currentAction["finished"] = None
+				proc = subprocess.Popen([*FFMPEG_ARGS, *args], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+				threading.Thread(target=getLogsFromCommand, args=(proc, )).start()
 			else:
 				return {
-					"status": 404,
+					"status": 400,
 					"headers": {
 						"Access-Control-Allow-Origin": "*"
 					},
-					"content": b""
+					"content": b"Unknown Action"
 				}
 			return {
 				"status": 200,

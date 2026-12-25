@@ -626,6 +626,7 @@ class ExternalFFmpegInstance {
 	 */
 	async readFile(path) {
 		let url = new URL(this.baseURL);
+		url.searchParams.set("action", "get_file");
 		url.searchParams.set("path", path);
 		let response = await fetch(url, {
 			method: "GET"
@@ -648,12 +649,29 @@ class ExternalFFmpegInstance {
 	 * @param {string[]} args
 	 */
 	async exec(args) {
+		// Make request
 		let url = new URL(this.baseURL);
 		url.searchParams.set("action", "ffmpeg");
-		let response = await fetch(url, {
+		await fetch(url, {
 			method: "POST",
 			body: args.join("\n")
 		});
-		return response.ok ? 0 : 1;
+		let checkURL = new URL(this.baseURL);
+		checkURL.searchParams.set("action", "get_new_logs");
+		// Check for updates
+		while (true) {
+			await new Promise((resolve) => setTimeout(resolve, 500));
+			let response = await (await fetch(checkURL)).text();
+			// handle logs
+			let logs = response.split("\n").slice(0, -1);
+			for (let message of logs) {
+				this.logCallbacks.forEach((f) => f({ type: "stderr", message: message }));
+			}
+			// handle status
+			let procStatus = response.split("\n").at(-1);
+			if (procStatus != "") {
+				return Number(procStatus);
+			}
+		}
 	}
 }

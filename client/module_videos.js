@@ -182,7 +182,7 @@ class VideoMediaType extends MediaType {
 	/** @type {MediaOperatorDefinition<{ width: number, height: number }, {}, [VideoMediaType]>} */
 	let mo_video_resize = {
 		inputConfig: new ExactSequenceInputConfig(app, [
-			{ type: new VideoMediaType(1920, 1080, 60, 1), matcher: (type) => (console.log(type), true) }
+			{ type: new VideoMediaType(1920, 1080, 60, 1), matcher: (type) => true }
 		]),
 		setup: (config, inputTypes) => ({}),
 		customAdapters: [],
