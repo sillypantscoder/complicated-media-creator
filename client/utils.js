@@ -391,29 +391,31 @@ class CMCDialog {
  */
 class FFmpegAccessor {
 	/** @type {FFmpegInterfaceEntry[]} */
-	static INSTANCES = [
-		(() => {
-			var f = FFmpegWASM.create()
-			f.on("log", (e) => {
-				console.log(e.type, e.message)
-			})
-			return {
-				priority: 0,
-				loaded: (async () => {
-					while (true) {
-						if (f.loaded) return;
-						await new Promise((resolve) => requestAnimationFrame(resolve));
-					}
-				})(),
-				accessor: f
-			};
-		})()
-	];
+	static INSTANCES = [];
+	static loadLocalInstance() {
+		var f = FFmpegWASM.create()
+		f.on("log", (e) => {
+			console.log(e.type, e.message)
+		});
+		let entry = {
+			priority: 0,
+			loaded: (async () => {
+				while (true) {
+					if (f.loaded) return;
+					await new Promise((resolve) => requestAnimationFrame(resolve));
+				}
+			})(),
+			accessor: f
+		};
+		this.INSTANCES.push(entry);
+		return entry.loaded;
+	}
 	/** @returns {{ ffmpeg: FFmpegInterface, unlock: () => void }} */
 	static acquire = (() => {
 		/** @type {Map<FFmpegInterfaceEntry, Promise<FFmpegInterfaceEntry>>} */
 		var locks = new Map();
 		return async () => {
+			while (FFmpegAccessor.INSTANCES.length == 0) await new Promise((resolve) => requestAnimationFrame(resolve));
 			// find highest priority interface
 			/** @type {FFmpegInterfaceEntry[]} */
 			let candidates = this.INSTANCES.toSorted((a, b) => b.priority - a.priority);
@@ -574,9 +576,9 @@ class ExternalFFmpegInstance {
 		/** @type {((event: LogEvent) => void)[]} */
 		this.logCallbacks = [];
 	}
-	/** @param {URL} baseURL */
+	/** @param {string} baseURL */
 	static load(baseURL) {
-		let instance = new ExternalFFmpegInstance(baseURL);
+		let instance = new ExternalFFmpegInstance(new URL(baseURL));
 		FFmpegAccessor.INSTANCES.push({
 			priority: 1,
 			loaded: Promise.resolve(),
@@ -675,3 +677,56 @@ class ExternalFFmpegInstance {
 		}
 	}
 }
+class FFmpegSourceDialog extends CMCDialog {
+	constructor() {
+		super(`FFmpeg Sources`);
+		this.appendHeaderButton("Done", false, "close");
+		this.update();
+	}
+	update() {
+		[...this.content.children].forEach((v) => v.remove());
+		let hasbuiltin = false;
+		let hasexternal = false;
+		for (let instance of FFmpegAccessor.INSTANCES) {
+			let name = "Unknown source";
+			if (instance.accessor instanceof FFmpegWASM) name = "Local (very slow!)", hasbuiltin = true;
+			if (instance.accessor instanceof ExternalFFmpegInstance) name = "External: " + instance.accessor.baseURL, hasexternal = true;
+			// create element
+			let e = this.content.appendChild(document.createElement("div"));
+			e.setAttribute("style", `font-size: 0.75em; display: flex; align-items: center;`);
+			e.innerHTML = `<button class="theme-btn" style="border-radius: 50%; background: #FAA;"><svg style="width: 1em;" viewBox="0 0 20 20"><path d="M 2 4 L 4 2 L 10 8 L 16 2 L 18 4 L 12 10 L 18 16 L 16 18 L 10 12 L 4 18 L 2 16 L 8 10 Z" /></svg></button><button class="theme-btn" style="border-radius: 50%; background: ${instance.priority > 0 ? "#9F9" : "#BBB"};"><svg style="width: 1em;" viewBox="0 0 20 20"><path d="M 3 11 L 10 2 L 17 11 Z" /></svg></button><div style="flex-grow: 1;"><div></div><div style="color: #F66;">[Still loading...]</div></div>`;
+			e.children[0].addEventListener("click", () => { FFmpegAccessor.INSTANCES.splice(FFmpegAccessor.INSTANCES.indexOf(instance), 1); this.update(); });
+			e.children[1].addEventListener("click", () => { instance.priority = instance.priority==0 ? 1 : 0; this.update(); });
+			e.children[2].children[0].textContent = name;
+			instance.loaded.then(() => e.children[2].children[1].remove());
+		}
+		if (FFmpegAccessor.INSTANCES.length == 0) {
+			this.content.appendChild(document.createElement("div")).textContent = "No instances are currently loaded! Try clicking \"Load local\" below.";
+			document.getElementById("ffmpeg-network-indicator")?.setAttribute("d", "M 10 2 L 2 18 L 18 18 Z M 4 17 L 10 5 L 16 17 Z M 9.5 8.5 L 10.5 8.5 L 10.5 14 L 9.5 14 Z M 10 15 A 0.5 0.5 90 0 0 10 16 A 0.5 0.5 90 0 0 10 15 Z");
+		} else if (hasexternal) document.getElementById("ffmpeg-network-indicator")?.setAttribute("d", "M 10 14 A 2 2 90 0 0 10 18 A 2 2 90 0 0 10 14 Z M 7 13 A 4.243 4.243 90 0 1 13 13 L 15 11 A 7.071 7.071 90 0 0 5 11 Z M 3 9 A 9.899 9.899 90 0 1 17 9 L 19 7 A 12.728 12.728 90 0 0 1 7 Z");
+		else document.getElementById("ffmpeg-network-indicator")?.setAttribute("d", "M 6 4 A 2 2 0 0 0 4 6 L 4 12 A 2 2 0 0 0 6 14 L 14 14 A 2 2 0 0 0 16 12 L 16 6 A 2 2 0 0 0 14 4 Z M 2.5 14 L 2.5 16 L 17.5 16 L 17.5 14 Z M 6 6 L 14 6 L 14 12 L 6 12 Z");
+		// buttons
+		if (! hasbuiltin) {
+			let localbtn = document.createElement("button");
+			this.content.appendChild(document.createElement("div")).appendChild(localbtn);
+			localbtn.textContent = "Load local";
+			localbtn.addEventListener("click", () => {
+				localbtn.parentElement?.appendChild(document.createTextNode("Loading..."));
+				localbtn.remove();
+				FFmpegAccessor.loadLocalInstance().then(() => this.update());
+			});
+		}
+		{
+			let externbtn = document.createElement("button");
+			this.content.appendChild(document.createElement("div")).appendChild(externbtn);
+			externbtn.textContent = "Load external";
+			externbtn.addEventListener("click", () => {
+				let url = prompt("Enter the URL:");
+				if (url == null) return;
+				ExternalFFmpegInstance.load(url);
+				this.update();
+			});
+		}
+	}
+}
+FFmpegAccessor.loadLocalInstance();
